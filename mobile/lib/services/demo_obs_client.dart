@@ -4,9 +4,10 @@ import 'dart:math';
 import 'obs_client.dart';
 import 'obs_models.dart';
 
-/// Built-in Demo Studio simulator implementing ObsClientBase.
-/// Allows testing every single OBS remote control feature immediately before
-/// connecting to a real OBS Studio instance on Wi-Fi.
+/// Full-fidelity Demo Studio simulator implementing ObsClientBase.
+/// Supports full desktop OBS Studio v5 operations (scenes, sources, settings,
+/// transform, crop, bounds, blend mode, filters, video/stream settings, stats,
+/// profiles, collections, hotkeys, and projectors) for offline testing.
 class DemoObsClient implements ObsClientBase {
   final _eventCtrl = StreamController<ObsEvent>.broadcast();
   final _rng = Random();
@@ -21,10 +22,32 @@ class DemoObsClient implements ObsClientBase {
   String currentTransition = 'Fade';
   int transitionDuration = 300;
   final List<String> transitions = ['Cut', 'Fade', 'Swipe', 'Slide', 'Stinger'];
+  final Map<String, Map<String, dynamic>> sceneTransitionOverrides = {};
+  final Map<String, List<Map<String, dynamic>>> sceneFilters = {};
+
   String currentProfile = '1080p60 Broadcast';
   final List<String> profiles = ['1080p60 Broadcast', '720p30 Mobile', 'Local 4K Record'];
   String currentCollection = 'Studio Default';
   final List<String> collections = ['Studio Default', 'Podcast Multi-Cam', 'Event Keynote'];
+
+  Map<String, dynamic> videoSettings = {
+    'baseWidth': 1920,
+    'baseHeight': 1080,
+    'outputWidth': 1920,
+    'outputHeight': 1080,
+    'fpsNumerator': 60,
+    'fpsDenominator': 1,
+  };
+
+  Map<String, dynamic> streamServiceSettings = {
+    'streamServiceType': 'rtmp_custom',
+    'streamServiceSettings': {
+      'server': 'rtmp://live.twitch.tv/app',
+      'key': 'live_demo_stream_key',
+    },
+  };
+
+  String recordDirectory = '/Videos/OBS';
 
   bool streaming = false;
   int streamDuration = 0;
@@ -62,10 +85,11 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_MONITOR_ONLY',
         'tracks': {'1': true, '2': false, '3': true, '4': false, '5': false, '6': false},
+        'settings': {'device_id': 'usb_shure_sm7b'},
         'filters': [
-          {'filterName': 'Noise Suppression', 'filterKind': 'noise_suppress_filter_v2', 'filterEnabled': true},
-          {'filterName': 'Vocal Compressor', 'filterKind': 'compressor_filter', 'filterEnabled': true},
-          {'filterName': 'Expander / Gate', 'filterKind': 'noise_gate_filter', 'filterEnabled': true},
+          {'filterName': 'Noise Suppression', 'filterKind': 'noise_suppress_filter_v2', 'filterEnabled': true, 'filterSettings': {'method': 'rnnoise'}},
+          {'filterName': 'Vocal Compressor', 'filterKind': 'compressor_filter', 'filterEnabled': true, 'filterSettings': {'ratio': 3.5, 'threshold': -16}},
+          {'filterName': 'Expander / Gate', 'filterKind': 'noise_gate_filter', 'filterEnabled': true, 'filterSettings': {'close_threshold': -38, 'open_threshold': -32}},
         ],
       },
       'Desktop Audio': {
@@ -76,8 +100,9 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_NONE',
         'tracks': {'1': true, '2': true, '3': false, '4': false, '5': false, '6': false},
+        'settings': {'device_id': 'default'},
         'filters': [
-          {'filterName': 'Limiter', 'filterKind': 'limiter_filter', 'filterEnabled': true},
+          {'filterName': 'Limiter', 'filterKind': 'limiter_filter', 'filterEnabled': true, 'filterSettings': {'threshold': -2.0}},
         ],
       },
       'Guest Audio': {
@@ -88,6 +113,7 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT',
         'tracks': {'1': true, '2': false, '3': false, '4': true, '5': false, '6': false},
+        'settings': <String, dynamic>{},
         'filters': <Map<String, dynamic>>[],
       },
       'Intro Loop.mp4': {
@@ -98,6 +124,7 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT',
         'tracks': {'1': true, '2': true, '3': false, '4': false, '5': false, '6': false},
+        'settings': {'local_file': '/media/intro-loop.mp4', 'is_local_file': true, 'looping': true, 'restart_on_activate': true, 'speed_percent': 100},
         'filters': <Map<String, dynamic>>[],
         'media': {'state': 'OBS_MEDIA_STATE_PLAYING', 'cursor': 14200, 'duration': 45000},
       },
@@ -109,6 +136,7 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_NONE',
         'tracks': {'1': true, '2': false, '3': false, '4': false, '5': false, '6': false},
+        'settings': {'local_file': '/media/sponsor-reel.mp4', 'is_local_file': true, 'looping': false, 'restart_on_activate': true, 'speed_percent': 100},
         'filters': <Map<String, dynamic>>[],
         'media': {'state': 'OBS_MEDIA_STATE_PAUSED', 'cursor': 8500, 'duration': 30000},
       },
@@ -116,9 +144,10 @@ class DemoObsClient implements ObsClientBase {
         'inputKind': 'v4l2_input',
         'volumeDb': 0.0,
         'muted': true,
+        'settings': {'device_id': '/dev/video0', 'resolution': '1920x1080'},
         'filters': [
-          {'filterName': 'Color Correction', 'filterKind': 'color_filter_v2', 'filterEnabled': true},
-          {'filterName': 'Sharpen', 'filterKind': 'sharpness_filter_v2', 'filterEnabled': false},
+          {'filterName': 'Color Correction', 'filterKind': 'color_filter_v2', 'filterEnabled': true, 'filterSettings': {'brightness': 0.02, 'contrast': 0.08, 'saturation': 0.05}},
+          {'filterName': 'Sharpen', 'filterKind': 'sharpness_filter_v2', 'filterEnabled': false, 'filterSettings': {'sharpness': 0.12}},
         ],
       },
       'Game Capture': {
@@ -129,18 +158,21 @@ class DemoObsClient implements ObsClientBase {
         'balance': 0.5,
         'monitorType': 'OBS_MONITORING_TYPE_NONE',
         'tracks': {'1': true, '2': true, '3': false, '4': false, '5': false, '6': false},
+        'settings': {'capture_mode': 'any_fullscreen'},
         'filters': <Map<String, dynamic>>[],
       },
       'Lower Third Overlay': {
         'inputKind': 'browser_source',
         'volumeDb': 0.0,
         'muted': true,
+        'settings': {'url': 'http://192.168.1.50:8080/overlays/lower-third', 'width': 1920, 'height': 1080, 'fps': 30, 'css': ''},
         'filters': <Map<String, dynamic>>[],
       },
       'Title Text': {
         'inputKind': 'text_ft2_source_v2',
         'volumeDb': 0.0,
         'muted': true,
+        'settings': {'text': 'LIVE STUDIO SESSION', 'color1': 0xFFFFFFFF, 'outline': true, 'drop_shadow': true, 'font': {'face': 'Sans', 'size': 64}},
         'filters': <Map<String, dynamic>>[],
       },
     });
@@ -178,13 +210,14 @@ class DemoObsClient implements ObsClientBase {
     });
   }
 
-  Map<String, dynamic> _item(String name, String kind, bool enabled, bool locked) => {
+  Map<String, dynamic> _item(String name, String kind, bool enabled, bool locked, {Map<String, dynamic>? transform, String blendMode = 'OBS_BLEND_NORMAL'}) => {
         'sceneItemId': _nextItemId++,
         'sourceName': name,
         'inputKind': kind,
         'sceneItemEnabled': enabled,
         'sceneItemLocked': locked,
-        'sceneItemTransform': {
+        'sceneItemBlendMode': blendMode,
+        'sceneItemTransform': transform ?? {
           'positionX': 0.0,
           'positionY': 0.0,
           'scaleX': 1.0,
@@ -194,8 +227,21 @@ class DemoObsClient implements ObsClientBase {
           'cropBottom': 0,
           'cropLeft': 0,
           'cropRight': 0,
+          'alignment': 5,
+          'boundsType': 'OBS_BOUNDS_NONE',
+          'boundsWidth': 1920.0,
+          'boundsHeight': 1080.0,
+          'sourceWidth': 1920.0,
+          'sourceHeight': 1080.0,
         },
       };
+
+  List<Map<String, dynamic>> _filtersFor(String sourceName) {
+    if (inputs.containsKey(sourceName)) {
+      return inputs[sourceName]!['filters'] as List<Map<String, dynamic>>;
+    }
+    return sceneFilters.putIfAbsent(sourceName, () => []);
+  }
 
   @override
   bool get isDemo => true;
@@ -291,6 +337,12 @@ class DemoObsClient implements ObsClientBase {
   ]) async {
     final data = d ?? const <String, dynamic>{};
     switch (requestType) {
+      case 'GetVersion':
+        return {
+          'obsVersion': '31.0.2 (Demo)',
+          'obsWebSocketVersion': '5.5.3',
+          'platformDescription': 'Demo Studio Simulator',
+        };
       case 'GetInputKindList':
         return {
           'inputKinds': [
@@ -299,14 +351,39 @@ class DemoObsClient implements ObsClientBase {
             'browser_source',
             'color_source_v3',
             'text_ft2_source_v2',
+            'v4l2_input',
+            'game_capture',
+            'display_capture',
+            'window_capture',
           ],
         };
       case 'GetStats':
         return {
           'cpuUsage': 12.8 + _rng.nextDouble() * 4.2,
-          'activeFps': 59.94,
+          'memoryUsage': 642.4,
+          'availableDiskSpace': 184320.5,
+          'activeFps': (videoSettings['fpsNumerator'] as num?)?.toDouble() ?? 60.0,
+          'averageFrameRenderTime': 3.2 + _rng.nextDouble() * 0.8,
+          'renderSkippedFrames': streaming ? 2 : 0,
+          'renderTotalFrames': 28400,
           'outputSkippedFrames': streaming ? 3 : 0,
+          'outputTotalFrames': streaming ? (streamDuration ~/ 16) : 0,
         };
+      case 'GetVideoSettings':
+        return Map<String, dynamic>.from(videoSettings);
+      case 'SetVideoSettings':
+        videoSettings.addAll(data);
+        return {};
+      case 'GetStreamServiceSettings':
+        return Map<String, dynamic>.from(streamServiceSettings);
+      case 'SetStreamServiceSettings':
+        streamServiceSettings = Map<String, dynamic>.from(data);
+        return {};
+      case 'GetRecordDirectory':
+        return {'recordDirectory': recordDirectory};
+      case 'SetRecordDirectory':
+        recordDirectory = data['recordDirectory']?.toString() ?? recordDirectory;
+        return {};
       case 'GetStudioModeEnabled':
         return {'studioModeEnabled': studioMode};
       case 'SetStudioModeEnabled':
@@ -353,6 +430,8 @@ class DemoObsClient implements ObsClientBase {
         if (scenes.length > 1) {
           scenes.remove(name);
           sceneItems.remove(name);
+          sceneTransitionOverrides.remove(name);
+          sceneFilters.remove(name);
           if (currentProgramScene == name) currentProgramScene = scenes.first;
           _eventCtrl.add(ObsEvent('SceneRemoved', {'sceneName': name}));
         }
@@ -361,12 +440,35 @@ class DemoObsClient implements ObsClientBase {
         final oldName = data['sceneName']?.toString() ?? '';
         final newName = data['newSceneName']?.toString() ?? '';
         final idx = scenes.indexOf(oldName);
-        if (idx >= 0 && newName.isNotEmpty) {
+        if (idx >= 0 && newName.isNotEmpty && !scenes.contains(newName)) {
           scenes[idx] = newName;
           sceneItems[newName] = sceneItems.remove(oldName) ?? [];
+          if (sceneTransitionOverrides.containsKey(oldName)) {
+            sceneTransitionOverrides[newName] = sceneTransitionOverrides.remove(oldName)!;
+          }
+          if (sceneFilters.containsKey(oldName)) {
+            sceneFilters[newName] = sceneFilters.remove(oldName)!;
+          }
           if (currentProgramScene == oldName) currentProgramScene = newName;
           if (currentPreviewScene == oldName) currentPreviewScene = newName;
           _eventCtrl.add(ObsEvent('SceneNameChanged', data));
+        }
+        return {};
+      case 'GetSceneSceneTransitionOverride':
+        final ov = sceneTransitionOverrides[data['sceneName']];
+        return {
+          'transitionName': ov?['transitionName'] ?? '',
+          'transitionDuration': ov?['transitionDuration'],
+        };
+      case 'SetSceneSceneTransitionOverride':
+        final sName = data['sceneName']?.toString() ?? '';
+        if ((data['transitionName']?.toString() ?? '').isEmpty) {
+          sceneTransitionOverrides.remove(sName);
+        } else {
+          sceneTransitionOverrides[sName] = {
+            'transitionName': data['transitionName'],
+            'transitionDuration': data['transitionDuration'] ?? 300,
+          };
         }
         return {};
       case 'GetSceneTransitionList':
@@ -418,11 +520,22 @@ class DemoObsClient implements ObsClientBase {
         _eventCtrl.add(ObsEvent('SceneItemRemoved', data));
         return {};
       case 'DuplicateSceneItem':
-        final list = sceneItems[data['sceneName']] ?? [];
+        final srcScene = data['sceneName']?.toString() ?? '';
+        final destScene = data['destinationSceneName']?.toString() ?? srcScene;
+        final list = sceneItems[srcScene] ?? [];
         final orig = list.where((i) => i['sceneItemId'] == data['sceneItemId']).firstOrNull;
         if (orig != null) {
-          list.add(_item(orig['sourceName'].toString(), orig['inputKind'].toString(), true, false));
-          _eventCtrl.add(ObsEvent('SceneItemCreated', {'sceneName': data['sceneName']}));
+          final copy = _item(
+            orig['sourceName'].toString(),
+            orig['inputKind'].toString(),
+            orig['sceneItemEnabled'] != false,
+            false,
+            transform: Map<String, dynamic>.from((orig['sceneItemTransform'] as Map?) ?? {}),
+            blendMode: orig['sceneItemBlendMode']?.toString() ?? 'OBS_BLEND_NORMAL',
+          );
+          sceneItems.putIfAbsent(destScene, () => []).add(copy);
+          _eventCtrl.add(ObsEvent('SceneItemCreated', {'sceneName': destScene}));
+          return {'sceneItemId': copy['sceneItemId']};
         }
         return {};
       case 'GetSceneItemTransform':
@@ -437,6 +550,15 @@ class DemoObsClient implements ObsClientBase {
           cur.addAll((data['sceneItemTransform'] as Map).cast<String, dynamic>());
         }
         return {};
+      case 'GetSceneItemBlendMode':
+        final list = sceneItems[data['sceneName']] ?? [];
+        final it = list.where((i) => i['sceneItemId'] == data['sceneItemId']).firstOrNull;
+        return {'sceneItemBlendMode': it?['sceneItemBlendMode'] ?? 'OBS_BLEND_NORMAL'};
+      case 'SetSceneItemBlendMode':
+        final list = sceneItems[data['sceneName']] ?? [];
+        final it = list.where((i) => i['sceneItemId'] == data['sceneItemId']).firstOrNull;
+        if (it != null) it['sceneItemBlendMode'] = data['sceneItemBlendMode'] ?? 'OBS_BLEND_NORMAL';
+        return {};
       case 'CreateInput':
         final sceneName = data['sceneName']?.toString() ?? currentProgramScene;
         final inputName = data['inputName']?.toString() ?? 'Source';
@@ -449,6 +571,7 @@ class DemoObsClient implements ObsClientBase {
           'balance': 0.5,
           'monitorType': 'OBS_MONITORING_TYPE_NONE',
           'tracks': {'1': true, '2': false, '3': false, '4': false, '5': false, '6': false},
+          'settings': Map<String, dynamic>.from((data['inputSettings'] as Map?) ?? {}),
           'filters': <Map<String, dynamic>>[],
           if (inputKind == 'ffmpeg_source')
             'media': {'state': 'OBS_MEDIA_STATE_PLAYING', 'cursor': 0, 'duration': 45000},
@@ -462,6 +585,39 @@ class DemoObsClient implements ObsClientBase {
               .map((e) => {'inputName': e.key, 'inputKind': e.value['inputKind']})
               .toList(),
         };
+      case 'GetInputSettings':
+        final inp = inputs[data['inputName']];
+        return {
+          'inputKind': inp?['inputKind'] ?? '',
+          'inputSettings': Map<String, dynamic>.from((inp?['settings'] as Map?) ?? {}),
+        };
+      case 'SetInputSettings':
+        final inp = inputs[data['inputName']];
+        if (inp != null && data['inputSettings'] is Map) {
+          final incoming = (data['inputSettings'] as Map).cast<String, dynamic>();
+          if (data['overlay'] == true) {
+            final cur = (inp['settings'] as Map?)?.cast<String, dynamic>() ?? {};
+            cur.addAll(incoming);
+            inp['settings'] = cur;
+          } else {
+            inp['settings'] = Map<String, dynamic>.from(incoming);
+          }
+        }
+        return {};
+      case 'SetInputName':
+        final oldName = data['inputName']?.toString() ?? '';
+        final newName = data['newInputName']?.toString() ?? '';
+        if (oldName.isNotEmpty && newName.isNotEmpty && inputs.containsKey(oldName) && !inputs.containsKey(newName)) {
+          inputs[newName] = inputs.remove(oldName)!;
+          for (final list in sceneItems.values) {
+            for (final it in list) {
+              if (it['sourceName'] == oldName) it['sourceName'] = newName;
+            }
+          }
+          _eventCtrl.add(ObsEvent('InputNameChanged', {'oldInputName': oldName, 'inputName': newName}));
+          _eventCtrl.add(const ObsEvent('SceneItemListReindexed', {}));
+        }
+        return {};
       case 'GetInputVolume':
         return {'inputVolumeDb': (inputs[data['inputName']]?['volumeDb'] as num?)?.toDouble() ?? 0.0};
       case 'SetInputVolume':
@@ -511,26 +667,48 @@ class DemoObsClient implements ObsClientBase {
         inputs[data['inputName']]?['tracks'] = data['inputAudioTracks'];
         return {};
       case 'GetSourceFilterList':
-        return {'filters': List<Map<String, dynamic>>.from((inputs[data['sourceName']]?['filters'] as List?) ?? [])};
+        return {'filters': List<Map<String, dynamic>>.from(_filtersFor(data['sourceName']?.toString() ?? ''))};
+      case 'GetSourceFilter':
+        final list = _filtersFor(data['sourceName']?.toString() ?? '');
+        final f = list.where((x) => x['filterName'] == data['filterName']).firstOrNull;
+        return Map<String, dynamic>.from(f ?? {});
       case 'SetSourceFilterEnabled':
-        final filters = (inputs[data['sourceName']]?['filters'] as List?) ?? [];
-        for (final f in filters) {
+        for (final f in _filtersFor(data['sourceName']?.toString() ?? '')) {
+          if (f['filterName'] == data['filterName']) f['filterEnabled'] = data['filterEnabled'] == true;
+        }
+        return {};
+      case 'SetSourceFilterSettings':
+        for (final f in _filtersFor(data['sourceName']?.toString() ?? '')) {
           if (f['filterName'] == data['filterName']) {
-            f['filterEnabled'] = data['filterEnabled'] == true;
+            f['filterSettings'] = Map<String, dynamic>.from((data['filterSettings'] as Map?) ?? {});
           }
         }
         return {};
+      case 'SetSourceFilterName':
+        for (final f in _filtersFor(data['sourceName']?.toString() ?? '')) {
+          if (f['filterName'] == data['filterName']) f['filterName'] = data['newFilterName'];
+        }
+        return {};
+      case 'SetSourceFilterIndex':
+        final list = _filtersFor(data['sourceName']?.toString() ?? '');
+        final from = list.indexWhere((x) => x['filterName'] == data['filterName']);
+        if (from >= 0) {
+          final moved = list.removeAt(from);
+          final to = ((data['filterIndex'] as num?)?.toInt() ?? 0).clamp(0, list.length);
+          list.insert(to, moved);
+        }
+        return {};
       case 'CreateSourceFilter':
-        final filters = inputs[data['sourceName']]?['filters'] as List?;
-        filters?.add({
+        _filtersFor(data['sourceName']?.toString() ?? '').add({
           'filterName': data['filterName'],
           'filterKind': data['filterKind'],
           'filterEnabled': true,
+          'filterSettings': Map<String, dynamic>.from((data['filterSettings'] as Map?) ?? {}),
         });
         return {};
       case 'RemoveSourceFilter':
-        final filters = inputs[data['sourceName']]?['filters'] as List?;
-        filters?.removeWhere((f) => f['filterName'] == data['filterName']);
+        _filtersFor(data['sourceName']?.toString() ?? '')
+            .removeWhere((f) => f['filterName'] == data['filterName']);
         return {};
       case 'GetMediaInputStatus':
         final m = inputs[data['inputName']]?['media'] as Map<String, dynamic>?;
@@ -565,6 +743,9 @@ class DemoObsClient implements ObsClientBase {
           'outputDuration': streamDuration,
           'outputBytes': streamBytes,
           'outputSkippedFrames': streaming ? 3 : 0,
+          'outputTotalFrames': streaming ? (streamDuration ~/ 16) : 0,
+          'outputCongestion': streaming ? 0.04 : 0.0,
+          'outputReconnecting': false,
         };
       case 'ToggleStream':
         streaming = !streaming;
@@ -593,6 +774,13 @@ class DemoObsClient implements ObsClientBase {
       case 'ToggleRecordPause':
         if (recording) recordPaused = !recordPaused;
         return {};
+      case 'SplitRecordFile':
+      case 'CreateRecordChapter':
+      case 'OpenSourceProjector':
+      case 'OpenVideoMixProjector':
+      case 'PressInputPropertiesButton':
+      case 'SaveSourceScreenshot':
+        return {};
       case 'GetVirtualCamStatus':
         return {'outputActive': virtualCam};
       case 'ToggleVirtualCam':
@@ -610,25 +798,54 @@ class DemoObsClient implements ObsClientBase {
         return {};
       case 'GetProfileList':
         return {'currentProfileName': currentProfile, 'profiles': profiles};
+      case 'CreateProfile':
+        final pName = data['profileName']?.toString() ?? '';
+        if (pName.isNotEmpty && !profiles.contains(pName)) {
+          profiles.add(pName);
+          currentProfile = pName;
+        }
+        return {};
       case 'SetCurrentProfile':
         currentProfile = data['profileName']?.toString() ?? currentProfile;
         return {};
       case 'GetSceneCollectionList':
         return {'currentSceneCollectionName': currentCollection, 'sceneCollections': collections};
+      case 'CreateSceneCollection':
+        final cName = data['sceneCollectionName']?.toString() ?? '';
+        if (cName.isNotEmpty && !collections.contains(cName)) {
+          collections.add(cName);
+          currentCollection = cName;
+        }
+        return {};
       case 'SetCurrentSceneCollection':
         currentCollection = data['sceneCollectionName']?.toString() ?? currentCollection;
         return {};
       case 'GetHotkeyList':
         return {
           'hotkeys': [
-            'OBSBasic.SaveReplay',
-            'OBSBasic.Screenshot',
-            'OBSBasic.Transition',
             'OBSBasic.StartStreaming',
             'OBSBasic.StopStreaming',
+            'OBSBasic.ForceStopStreaming',
             'OBSBasic.StartRecording',
             'OBSBasic.StopRecording',
+            'OBSBasic.PauseRecording',
+            'OBSBasic.UnpauseRecording',
+            'OBSBasic.SplitFile',
+            'OBSBasic.StartReplayBuffer',
+            'OBSBasic.StopReplayBuffer',
+            'OBSBasic.SaveReplay',
+            'OBSBasic.StartVirtualCam',
+            'OBSBasic.StopVirtualCam',
+            'OBSBasic.Screenshot',
+            'OBSBasic.SelectedSourceScreenshot',
+            'OBSBasic.EnablePreview',
+            'OBSBasic.DisablePreview',
+            'OBSBasic.EnablePreviewProgram',
+            'OBSBasic.DisablePreviewProgram',
+            'OBSBasic.Transition',
+            'OBSBasic.ResetStats',
             'libobs.mute_mic',
+            'libobs.unmute_mic',
           ],
         };
       default:

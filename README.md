@@ -17,12 +17,12 @@ Unlike a web app hosted on Vercel or Render, the **D-OBS Controller** native Flu
 ## Features
 
 - **Authentic OBS-Style Yami Dark Theme** with Program monitor and dual **Studio Mode** (Preview green + Program red + Cut / Transition / T-Bar slider).
-- **Scenes**: List & grid view, create, rename, delete, send to Preview/Program.
-- **Sources**: Add Images/Videos from phone, Text, Browser, Color, or PC Path/URL; visibility, lock, layer reorder, duplicate/remove, Transform editor (position/scale/rotation), and Filters manager.
-- **Audio Mixer**: Live animated dB VU meters, volume faders, mute/unmute all, and advanced Audio Properties (Monitoring Mode, Sync Offset ms, L/R Balance, Tracks 1–6).
+- **Scenes (Full Editor)**: List & grid view, create, **edit** (rename, duplicate with all sources, per-scene transition override, scene filters, laptop projector, send to Preview/Program, delete with confirm).
+- **Sources (4-Tab Desktop Editor)**: Explicit **Edit** button on every row opening **Props** (rename, tailored Text/Image/Media/Browser/Color editors, browser cache refresh, Raw JSON editor for any OBS source), **Transform** (Pos/Scale/Rot, Crop T/B/L/R, Bounding Box, Blending Mode, Fit/Stretch/Center/Flip H/Flip V/Rotate 90°/Reset presets), **Filters** (15+ video/audio filters, add/edit JSON/rename/toggle/reorder/delete), and **Actions** (Move Top/Bottom, Duplicate, Copy to Another Scene, Laptop Projector, Remove).
+- **Audio Mixer**: Live 60fps `ValueNotifier` dB VU meters, throttled faders, mute/unmute all, per-channel **Audio Filters**, and advanced Audio Properties (Monitoring Mode, Sync Offset ms, L/R Balance, Tracks 1–6).
 - **Media Controls**: Play/Pause, Restart, Stop, and scrub seek bar for all `ffmpeg_source` / `vlc_source` items + live Phone Media Library.
-- **Full Broadcast Controls**: Stream, Record (+ Pause/Resume), Virtual Camera, Replay Buffer (+ Save), Studio Mode, Scene Transitions & duration, Profiles, Scene Collections, Quick Hotkeys, and live CPU/FPS/Dropped Frames/Bitrate telemetry.
-- **Built-in Demo Studio Mode**: Try every control immediately before connecting to a real OBS PC.
+- **Full Desktop OBS Tools (`Controls`)**: Video & Canvas Settings (1080p60/30, 720p60, Vertical 9:16, 1440p60, custom W×H & FPS), Stream Service & Recording Folder (RTMP URL, masked Stream Key, Record Dir), Full Stats & Diagnostics (CPU, RAM, Disk, Render ms, Missed/Dropped Frames, Congestion), Split Rec File, Add Chapter Marker, Save Screenshot to PC, Multiview/Program Laptop Projectors, Create/Switch Profiles & Scene Collections, and Searchable **All Hotkeys**.
+- **Built-in Demo Studio Mode**: Try every single desktop feature offline before connecting to a real OBS PC.
 
 ## Build & Run the Mobile App (`mobile/`)
 

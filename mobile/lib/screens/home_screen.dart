@@ -17,6 +17,9 @@ import '../services/wifi_network_service.dart';
 import '../theme/obs_theme.dart';
 import '../widgets/mobile_camera_sheet.dart';
 import '../widgets/obs_monitor.dart';
+import '../widgets/obs_studio_tools_sheet.dart';
+import '../widgets/scene_editor_sheet.dart';
+import '../widgets/source_editor_sheet.dart';
 import '../widgets/vu_meter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -67,6 +70,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<String> _collections = [];
   String _currentCollection = '';
   List<String> _hotkeys = [];
+  List<String> _allHotkeys = [];
 
   bool _streaming = false;
   int _streamDuration = 0;
@@ -535,6 +539,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _refreshHotkeys() async {
     final res = await _safeCall('GetHotkeyList');
     final raw = ((res?['hotkeys'] as List?) ?? []).map((e) => e.toString()).toList();
+    _allHotkeys = raw;
     final preferred = raw
         .where((h) => RegExp(r'SaveReplay|Screenshot|Transition|mute|StartStream|StopStream|StartRecord|StopRecord', caseSensitive: false).hasMatch(h))
         .toList();
@@ -1112,14 +1117,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               if (isPvw) _sceneBadge('PVW', ObsColors.previewGreen),
               if (isPgm) _sceneBadge('PGM', ObsColors.liveRed),
-              if (!grid)
-                GestureDetector(
-                  onTap: () => _openSceneOptionsSheet(scene),
-                  child: const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Icon(Icons.more_vert, size: 17, color: ObsColors.textSecondary),
-                  ),
+              GestureDetector(
+                onTap: () => _openSceneOptionsSheet(scene),
+                child: const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: Icon(Icons.edit_outlined, size: 17, color: ObsColors.textSecondary),
                 ),
+              ),
             ],
           ),
         ),
@@ -1200,6 +1204,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     ],
                                   ),
                                 ),
+                              ),
+                              IconButton(
+                                iconSize: 17,
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Edit source',
+                                onPressed: () => _openSourceInspectorSheet(item),
+                                icon: const Icon(Icons.edit_outlined, color: ObsColors.textSecondary),
                               ),
                               IconButton(
                                 iconSize: 17,
@@ -1330,6 +1341,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           Expanded(child: Text(a.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
                           Text(dbText, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: ObsColors.textSecondary)),
                           const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () => showModalBottomSheet(
+                              context: context,
+                              isScrollControlled: true,
+                              builder: (_) => ObsFiltersSheet(
+                                client: _client!,
+                                sourceName: a.name,
+                                onNotify: _snack,
+                              ),
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.only(right: 8),
+                              child: Icon(Icons.auto_fix_high, size: 17, color: ObsColors.textSecondary),
+                            ),
+                          ),
                           GestureDetector(
                             onTap: () => _openAudioPropsSheet(a.name),
                             child: const Icon(Icons.settings, size: 17, color: ObsColors.textSecondary),
@@ -1698,6 +1724,76 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     if (v != null) _safeCall('SetCurrentSceneCollection', {'sceneCollectionName': v});
                   },
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          _sectionCard(
+            title: 'OBS Studio Tools (Full Desktop)',
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _smallObsBtn('Video / Canvas', () {
+                  if (_client == null) return;
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => ObsVideoSettingsSheet(client: _client!, onNotify: _snack),
+                  );
+                }),
+                _smallObsBtn('Stream & Output', () {
+                  if (_client == null) return;
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => ObsStreamServiceSheet(client: _client!, onNotify: _snack),
+                  );
+                }),
+                _smallObsBtn('Stats & CPU', () {
+                  if (_client == null) return;
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => ObsStatsSheet(client: _client!),
+                  );
+                }),
+                _smallObsBtn('Split Rec File', () async {
+                  await _safeCall('SplitRecordFile');
+                  _snack('Split recording file requested', success: true);
+                }),
+                _smallObsBtn('Add Chapter', () async {
+                  await _safeCall('CreateRecordChapter', {'chapterName': 'Chapter ${DateTime.now().toLocal().toString().substring(11, 19)}'});
+                  _snack('Chapter marker added', success: true);
+                }),
+                _smallObsBtn('Save Screenshot', () async {
+                  final path = 'dobs_${DateTime.now().millisecondsSinceEpoch}.png';
+                  await _safeCall('SaveSourceScreenshot', {
+                    'sourceName': _programScene,
+                    'imageFormat': 'png',
+                    'imageFilePath': path,
+                  });
+                  _snack('Saved screenshot on OBS PC ($path)', success: true);
+                }),
+                _smallObsBtn('Multiview Projector', () async {
+                  await _safeCall('OpenVideoMixProjector', {'videoMixType': 'OBS_WEBSOCKET_VIDEO_MIX_TYPE_MULTIVIEW'});
+                  _snack('Opened Multiview projector on laptop', success: true);
+                }),
+                _smallObsBtn('Program Projector', () async {
+                  await _safeCall('OpenVideoMixProjector', {'videoMixType': 'OBS_WEBSOCKET_VIDEO_MIX_TYPE_PROGRAM'});
+                  _snack('Opened Program projector on laptop', success: true);
+                }),
+                _smallObsBtn('New Profile', _openCreateProfileDialog),
+                _smallObsBtn('New Collection', _openCreateCollectionDialog),
+                if (_allHotkeys.isNotEmpty)
+                  _smallObsBtn('All Hotkeys (${_allHotkeys.length})', () {
+                    if (_client == null) return;
+                    showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      builder: (_) => ObsAllHotkeysSheet(client: _client!, hotkeys: _allHotkeys, onNotify: _snack),
+                    );
+                  }),
               ],
             ),
           ),
@@ -2219,48 +2315,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _openSceneOptionsSheet(String scene) {
-    final ctrl = TextEditingController(text: scene);
+    if (_client == null) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Scene: $scene', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(child: TextField(controller: ctrl, decoration: const InputDecoration(labelText: 'Rename'))),
-                const SizedBox(width: 8),
-                _smallObsBtn('Save', () async {
-                  await _safeCall('SetSceneName', {'sceneName': scene, 'newSceneName': ctrl.text.trim()});
-                  if (ctx.mounted) Navigator.pop(ctx);
-                }, accent: true),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _smallObsBtn('Send to Program', () {
-                    _safeCall('SetCurrentProgramScene', {'sceneName': scene});
-                    Navigator.pop(ctx);
-                  }),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _smallObsBtn('Delete', () {
-                    _safeCall('RemoveScene', {'sceneName': scene});
-                    Navigator.pop(ctx);
-                  }, danger: true),
-                ),
-              ],
-            ),
-          ],
-        ),
+      builder: (_) => SceneEditorSheet(
+        client: _client!,
+        sceneName: scene,
+        transitions: _transitions,
+        canDelete: _scenes.length > 1,
+        onNotify: _snack,
+        onChanged: () {
+          _refreshScenes();
+          _refreshSceneItems();
+        },
+      ),
+    );
+  }
+
+  void _openCreateProfileDialog() {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Profile', style: TextStyle(fontSize: 15)),
+        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'e.g. Vertical 9:16')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              final name = ctrl.text.trim();
+              if (name.isEmpty) return;
+              await _safeCall('CreateProfile', {'profileName': name});
+              await _refreshProfiles();
+              if (ctx.mounted) Navigator.pop(ctx);
+              _snack('Created profile "$name"', success: true);
+            },
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openCreateCollectionDialog() {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Scene Collection', style: TextStyle(fontSize: 15)),
+        content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(hintText: 'e.g. Gaming Stream')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              final name = ctrl.text.trim();
+              if (name.isEmpty) return;
+              await _safeCall('CreateSceneCollection', {'sceneCollectionName': name});
+              await _refreshProfiles();
+              if (ctx.mounted) Navigator.pop(ctx);
+              _snack('Created collection "$name"', success: true);
+            },
+            child: const Text('Create'),
+          ),
+        ],
       ),
     );
   }
@@ -2417,101 +2535,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSourceInspectorSheet(ObsSceneItem item) async {
-    final trRes = await _safeCall('GetSceneItemTransform', {'sceneName': _editScene, 'sceneItemId': item.sceneItemId});
-    final flRes = await _safeCall('GetSourceFilterList', {'sourceName': item.sourceName});
-    if (!mounted) return;
-    final tr = (trRes?['sceneItemTransform'] as Map?)?.cast<String, dynamic>() ?? {};
-    final filters = ((flRes?['filters'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-
-    final xCtrl = TextEditingController(text: '${(tr['positionX'] as num?)?.round() ?? 0}');
-    final yCtrl = TextEditingController(text: '${(tr['positionY'] as num?)?.round() ?? 0}');
-    final sxCtrl = TextEditingController(text: (tr['scaleX'] as num?)?.toStringAsFixed(2) ?? '1.00');
-    final syCtrl = TextEditingController(text: (tr['scaleY'] as num?)?.toStringAsFixed(2) ?? '1.00');
-    final rotCtrl = TextEditingController(text: '${(tr['rotation'] as num?)?.round() ?? 0}');
-
+    if (_client == null) return;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => Padding(
-          padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(item.sourceName, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                const Text('TRANSFORM', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ObsColors.textSecondary)),
-                const SizedBox(height: 6),
-                Row(children: [
-                  Expanded(child: TextField(controller: xCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Pos X'))),
-                  const SizedBox(width: 8),
-                  Expanded(child: TextField(controller: yCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Pos Y'))),
-                ]),
-                const SizedBox(height: 8),
-                Row(children: [
-                  Expanded(child: TextField(controller: sxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Scale X'))),
-                  const SizedBox(width: 8),
-                  Expanded(child: TextField(controller: syCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Scale Y'))),
-                  const SizedBox(width: 8),
-                  Expanded(child: TextField(controller: rotCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rot °'))),
-                ]),
-                const SizedBox(height: 8),
-                _smallObsBtn('Apply Transform', () async {
-                  await _safeCall('SetSceneItemTransform', {
-                    'sceneName': _editScene,
-                    'sceneItemId': item.sceneItemId,
-                    'sceneItemTransform': {
-                      'positionX': double.tryParse(xCtrl.text) ?? 0,
-                      'positionY': double.tryParse(yCtrl.text) ?? 0,
-                      'scaleX': double.tryParse(sxCtrl.text) ?? 1,
-                      'scaleY': double.tryParse(syCtrl.text) ?? 1,
-                      'rotation': double.tryParse(rotCtrl.text) ?? 0,
-                    },
-                  });
-                  _snack('Transform updated', success: true);
-                }, accent: true),
-                const Divider(height: 22),
-                Text('FILTERS (${filters.length})', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ObsColors.textSecondary)),
-                const SizedBox(height: 6),
-                for (final f in filters)
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: f['filterEnabled'] == true,
-                    title: Text(f['filterName']?.toString() ?? '', style: const TextStyle(fontSize: 12.5)),
-                    onChanged: (v) async {
-                      await _safeCall('SetSourceFilterEnabled', {
-                        'sourceName': item.sourceName,
-                        'filterName': f['filterName'],
-                        'filterEnabled': v == true,
-                      });
-                      setS(() => f['filterEnabled'] = v == true);
-                    },
-                  ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _smallObsBtn('Duplicate', () {
-                        _safeCall('DuplicateSceneItem', {'sceneName': _editScene, 'sceneItemId': item.sceneItemId});
-                        Navigator.pop(ctx);
-                      }),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _smallObsBtn('Remove', () {
-                        _safeCall('RemoveSceneItem', {'sceneName': _editScene, 'sceneItemId': item.sceneItemId});
-                        Navigator.pop(ctx);
-                      }, danger: true),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+      builder: (_) => SourceEditorSheet(
+        client: _client!,
+        sceneName: _editScene,
+        item: item,
+        itemCount: _sceneItems.length,
+        allScenes: _scenes,
+        onNotify: _snack,
+        onChanged: () {
+          _refreshSceneItems();
+          _refreshAudioInputs();
+          _refreshMediaControls();
+        },
       ),
     );
   }
