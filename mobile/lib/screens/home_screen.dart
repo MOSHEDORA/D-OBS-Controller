@@ -9,10 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/demo_obs_client.dart';
 import '../services/lan_discovery.dart';
+import '../services/mobile_camera_service.dart';
 import '../services/obs_client.dart';
 import '../services/obs_models.dart';
 import '../services/phone_media_server.dart';
+import '../services/wifi_network_service.dart';
 import '../theme/obs_theme.dart';
+import '../widgets/mobile_camera_sheet.dart';
 import '../widgets/obs_monitor.dart';
 import '../widgets/vu_meter.dart';
 
@@ -23,8 +26,10 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _discovery = LanDiscoveryService();
+  final _wifi = WifiNetworkService();
+  final _mobileCam = MobileCameraService();
   late final PhoneMediaServer _mediaServer;
 
   ObsClientBase? _client;
@@ -32,6 +37,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _previewTimer;
   Timer? _statsTimer;
   Timer? _mediaTimer;
+  bool _appForeground = true;
+  bool _fetchingPreview = false;
+  bool _wifiOnly = true;
+  WifiStatus _wifiStatus = const WifiStatus(connected: false, boundToWifi: false);
+  DateTime _lastFaderSend = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastTbarSend = DateTime.fromMillisecondsSinceEpoch(0);
 
   int _tabIndex = 0;
   bool _scenesGridView = false;
@@ -78,22 +89,53 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _mediaServer = PhoneMediaServer(_discovery);
     _bootstrap();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    if (_appForeground == fg) return;
+    _appForeground = fg;
+    if (fg) {
+      _wifi.bindToWifiOnly();
+      _refreshWifiStatus();
+      _startLoops();
+      _refreshMonitors();
+    } else {
+      // Stop polling immediately in background to save Wi-Fi airtime & OBS CPU
+      _stopLoops();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _stopLoops();
     _eventSub?.cancel();
+    for (final a in _audioInputs) {
+      a.dispose();
+    }
     _client?.disconnect();
+    _mobileCam.stop();
     _mediaServer.stop();
     super.dispose();
+  }
+
+  Future<void> _refreshWifiStatus() async {
+    final st = await _wifi.getStatus();
+    if (mounted) setState(() => _wifiStatus = st);
   }
 
   Future<void> _bootstrap() async {
     final prefs = await SharedPreferences.getInstance();
     _helperUrl = prefs.getString('d_obs_controller_helper_url') ?? '';
+    _wifiOnly = prefs.getBool('d_obs_controller_wifi_only') ?? true;
+    _previewIntervalMs = prefs.getInt('d_obs_controller_preview_ms') ?? 1000;
+    await _wifi.bindToWifiOnly();
+    await _refreshWifiStatus();
     await _mediaServer.ensureStarted();
     await _connectDemo();
   }
@@ -169,8 +211,9 @@ class _HomeScreenState extends State<HomeScreen> {
     String password = '',
     String? name,
   }) async {
+    await _wifi.bindToWifiOnly();
     final real = RealObsClient();
-    final info = await real.connect(host: host, port: port, password: password);
+    final info = await real.connect(host: host, port: port, password: password, wifiOnly: _wifiOnly);
     await _discovery.saveServer(
       SavedObsServer(
         host: host,
@@ -258,7 +301,6 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'InputVolumeMeters':
         final list = d['inputs'];
         if (list is List) {
-          var changed = false;
           for (final entry in list) {
             if (entry is Map) {
               final name = entry['inputName']?.toString();
@@ -274,13 +316,11 @@ class _HomeScreenState extends State<HomeScreen> {
               }
               for (final a in _audioInputs) {
                 if (a.name == name) {
-                  a.meterPeak = peak;
-                  changed = true;
+                  a.meterNotifier.value = peak;
                 }
               }
             }
           }
-          if (changed && mounted) setState(() {});
         }
         break;
       case 'StreamStateChanged':
@@ -431,6 +471,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final r = rank(a.name).compareTo(rank(b.name));
       return r != 0 ? r : a.name.compareTo(b.name);
     });
+    for (final old in _audioInputs) {
+      old.dispose();
+    }
     _audioInputs = items;
     if (mounted) setState(() {});
   }
@@ -499,32 +542,37 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _refreshMonitors() async {
-    if (_client == null || _client!.isDemo || _previewIntervalMs == 0) return;
-    if (_programScene.isNotEmpty) {
-      final pgm = await _safeCall('GetSourceScreenshot', {
-        'sourceName': _programScene,
-        'imageFormat': 'jpg',
-        'imageWidth': 640,
-        'imageCompressionQuality': 66,
-      });
-      final data = pgm?['imageData']?.toString();
-      if (data != null && data.contains(',')) {
-        _programBytes = base64Decode(data.split(',').last);
+    if (!_appForeground || _fetchingPreview || _client == null || _client!.isDemo || _previewIntervalMs == 0) return;
+    _fetchingPreview = true;
+    try {
+      if (_programScene.isNotEmpty) {
+        final pgm = await _safeCall('GetSourceScreenshot', {
+          'sourceName': _programScene,
+          'imageFormat': 'jpg',
+          'imageWidth': 480,
+          'imageCompressionQuality': 52,
+        });
+        final data = pgm?['imageData']?.toString();
+        if (data != null && data.contains(',')) {
+          _programBytes = base64Decode(data.split(',').last);
+        }
       }
-    }
-    if (_studioMode && _previewScene.isNotEmpty) {
-      final pvw = await _safeCall('GetSourceScreenshot', {
-        'sourceName': _previewScene,
-        'imageFormat': 'jpg',
-        'imageWidth': 480,
-        'imageCompressionQuality': 62,
-      });
-      final data = pvw?['imageData']?.toString();
-      if (data != null && data.contains(',')) {
-        _previewBytes = base64Decode(data.split(',').last);
+      if (_studioMode && _previewScene.isNotEmpty) {
+        final pvw = await _safeCall('GetSourceScreenshot', {
+          'sourceName': _previewScene,
+          'imageFormat': 'jpg',
+          'imageWidth': 320,
+          'imageCompressionQuality': 48,
+        });
+        final data = pvw?['imageData']?.toString();
+        if (data != null && data.contains(',')) {
+          _previewBytes = base64Decode(data.split(',').last);
+        }
       }
+      if (mounted) setState(() {});
+    } finally {
+      _fetchingPreview = false;
     }
-    if (mounted) setState(() {});
   }
 
   void _startLoops() {
@@ -741,9 +789,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildMonitorStage(bool isDemo) {
-    return Container(
-      color: ObsColors.bgApp,
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+    return RepaintBoundary(
+      child: Container(
+        color: ObsColors.bgApp,
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       child: Column(
         children: [
           if (_studioMode)
@@ -792,6 +841,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_studioMode) _buildStudioBar(),
         ],
       ),
+      ),
     );
   }
 
@@ -831,7 +881,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 value: _tbar,
                 onChanged: (v) {
                   setState(() => _tbar = v);
-                  _safeCall('SetTBarPosition', {'position': v, 'release': false});
+                  final now = DateTime.now();
+                  if (now.difference(_lastTbarSend).inMilliseconds >= 33) {
+                    _lastTbarSend = now;
+                    _safeCall('SetTBarPosition', {'position': v, 'release': false});
+                  }
                 },
                 onChangeEnd: (v) async {
                   await _safeCall('SetTBarPosition', {'position': v >= 0.85 ? 1.0 : 0.0, 'release': true});
@@ -1099,9 +1153,9 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Expanded(child: _quickActionTile(Icons.image_outlined, 'Add Image', () => _pickPhoneMedia(FileType.image))),
                 const SizedBox(width: 6),
-                Expanded(child: _quickActionTile(Icons.videocam_outlined, 'Add Video', () => _pickPhoneMedia(FileType.video))),
+                Expanded(child: _quickActionTile(Icons.movie_outlined, 'Add Video', () => _pickPhoneMedia(FileType.video))),
                 const SizedBox(width: 6),
-                Expanded(child: _quickActionTile(Icons.text_fields, 'Add Text', _openCreateTextDialog)),
+                Expanded(child: _quickActionTile(Icons.videocam_outlined, 'Phone Cam', _openMobileCameraSheet)),
               ],
             ),
           ),
@@ -1283,7 +1337,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                       const SizedBox(height: 7),
-                      ObsVuMeter(peakMul: a.meterPeak, muted: a.muted),
+                      RepaintBoundary(
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: a.meterNotifier,
+                          builder: (_, peak, _) => ObsVuMeter(peakMul: peak, muted: a.muted),
+                        ),
+                      ),
                       const SizedBox(height: 4),
                       Row(
                         children: [
@@ -1315,6 +1374,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               value: a.volumeDb.clamp(-60, 6),
                               onChanged: (v) {
                                 setState(() => a.volumeDb = v);
+                                final now = DateTime.now();
+                                if (now.difference(_lastFaderSend).inMilliseconds >= 40) {
+                                  _lastFaderSend = now;
+                                  _safeCall('SetInputVolume', {'inputName': a.name, 'inputVolumeDb': v <= -59.5 ? -100 : v});
+                                }
+                              },
+                              onChangeEnd: (v) {
                                 _safeCall('SetInputVolume', {'inputName': a.name, 'inputVolumeDb': v <= -59.5 ? -100 : v});
                               },
                             ),
@@ -1571,6 +1637,11 @@ class _HomeScreenState extends State<HomeScreen> {
             activeColor: _studioMode ? ObsColors.accent : null,
             onTap: () => _safeCall('SetStudioModeEnabled', {'studioModeEnabled': !_studioMode}),
           ),
+          const SizedBox(height: 6),
+          _ctrlBtn(
+            label: 'Mobile Camera (Wi-Fi)',
+            onTap: _openMobileCameraSheet,
+          ),
           const SizedBox(height: 12),
           _sectionCard(
             title: 'Scene Transitions',
@@ -1778,9 +1849,9 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 const Text('Auto-Detect & Connect OBS Server', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 6),
-                const Text(
-                  'Native Wi-Fi scanning — zero browser limits, zero cloud servers. Enable WebSocket Server in OBS (Tools → WebSocket Server Settings).',
-                  style: TextStyle(fontSize: 11.5, color: ObsColors.textSecondary),
+                Text(
+                  'Wi-Fi LAN Only · ${_wifiStatus.signalLabel}${_wifiStatus.ip != null ? " · ${_wifiStatus.ip}" : ""} — zero internet, lowest latency.',
+                  style: const TextStyle(fontSize: 11.5, color: ObsColors.previewGreen, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -2029,6 +2100,49 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openMobileCameraSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => MobileCameraSheet(
+        cameraService: _mobileCam,
+        targetSceneName: _editScene,
+        onAddToObs: (streamUrl, sourceName, useBrowser) async {
+          final uniqueName = '$sourceName (${DateTime.now().millisecondsSinceEpoch % 1000})';
+          if (useBrowser) {
+            await _safeCall('CreateInput', {
+              'sceneName': _editScene,
+              'inputName': uniqueName,
+              'inputKind': 'browser_source',
+              'inputSettings': {
+                'url': streamUrl,
+                'width': 1280,
+                'height': 720,
+                'css': 'body{margin:0;background:#000;overflow:hidden;display:flex;align-items:center;justify-content:center;height:100vh}img{width:100%;height:100%;object-fit:contain}',
+              },
+              'sceneItemEnabled': true,
+            });
+          } else {
+            await _safeCall('CreateInput', {
+              'sceneName': _editScene,
+              'inputName': uniqueName,
+              'inputKind': 'ffmpeg_source',
+              'inputSettings': {
+                'input': streamUrl,
+                'is_local_file': false,
+                'buffering_mb': 1,
+                'reconnect_delay_sec': 1,
+                'hw_decode': true,
+              },
+              'sceneItemEnabled': true,
+            });
+          }
+          _snack('Added "$uniqueName" to $_editScene', success: true);
+        },
+      ),
+    );
+  }
+
   void _openAddSourceSheet() {
     showModalBottomSheet(
       context: context,
@@ -2039,8 +2153,9 @@ class _HomeScreenState extends State<HomeScreen> {
           runSpacing: 8,
           children: [
             const SizedBox(width: double.infinity, child: Text('Add Source', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+            _sheetOpt(ctx, Icons.videocam, 'Mobile Camera (Live)', _openMobileCameraSheet),
             _sheetOpt(ctx, Icons.image_outlined, 'Image (Phone)', () => _pickPhoneMedia(FileType.image)),
-            _sheetOpt(ctx, Icons.videocam_outlined, 'Video (Phone)', () => _pickPhoneMedia(FileType.video)),
+            _sheetOpt(ctx, Icons.movie_outlined, 'Video (Phone)', () => _pickPhoneMedia(FileType.video)),
             _sheetOpt(ctx, Icons.text_fields, 'Text Overlay', _openCreateTextDialog),
             _sheetOpt(ctx, Icons.public, 'Browser Source', _openCreateBrowserDialog),
             _sheetOpt(ctx, Icons.palette_outlined, 'Color Source', _openCreateColorDialog),
@@ -2477,61 +2592,98 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _openSettingsSheet() {
     final helperCtrl = TextEditingController(text: _helperUrl);
+    _refreshWifiStatus();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('App Settings', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Text(
-              'Phone Media Server: ${_mediaServer.isRunning ? _mediaServer.baseUrl : "Stopped"}',
-              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace', color: ObsColors.demoBlue),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<int>(
-              initialValue: _previewIntervalMs,
-              decoration: const InputDecoration(labelText: 'Live Preview Refresh Rate'),
-              dropdownColor: ObsColors.bgDockHeader,
-              items: const [
-                DropdownMenuItem(value: 0, child: Text('Off')),
-                DropdownMenuItem(value: 2000, child: Text('0.5 FPS')),
-                DropdownMenuItem(value: 1000, child: Text('1 FPS')),
-                DropdownMenuItem(value: 500, child: Text('2 FPS')),
-                DropdownMenuItem(value: 250, child: Text('4 FPS')),
-              ],
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() => _previewIntervalMs = v);
-                  _startLoops();
-                }
-              },
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: helperCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Optional PC Helper URL (for saving to PC disk)',
-                hintText: 'http://192.168.1.50:8081',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Padding(
+          padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('App & Wi-Fi Performance Settings', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: ObsColors.bgInput,
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: ObsColors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Wi-Fi Status: ${_wifiStatus.signalLabel}${_wifiStatus.boundToWifi ? " (Bound)" : ""}',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ObsColors.previewGreen),
+                    ),
+                    Text(
+                      'Phone Media Server: ${_mediaServer.isRunning ? _mediaServer.baseUrl : "Stopped"}',
+                      style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace', color: ObsColors.demoBlue),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            _ctrlBtn(
-              label: 'Save Settings',
-              activeColor: ObsColors.accent,
-              onTap: () async {
-                final prefs = await SharedPreferences.getInstance();
-                _helperUrl = helperCtrl.text.trim();
-                await prefs.setString('d_obs_controller_helper_url', _helperUrl);
-                if (ctx.mounted) Navigator.pop(ctx);
-                _snack('Settings saved', success: true);
-              },
-            ),
-          ],
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Strict Wi-Fi LAN Only (zero internet)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                subtitle: const Text('Routes all traffic over Wi-Fi radio even without internet', style: TextStyle(fontSize: 10.5, color: ObsColors.textSecondary)),
+                value: _wifiOnly,
+                onChanged: (v) async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setBool('d_obs_controller_wifi_only', v);
+                  setState(() => _wifiOnly = v);
+                  setS(() {});
+                  if (v) await _wifi.bindToWifiOnly();
+                },
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<int>(
+                initialValue: _previewIntervalMs,
+                decoration: const InputDecoration(labelText: 'Live Preview Refresh Rate (lower = zero lag)'),
+                dropdownColor: ObsColors.bgDockHeader,
+                items: const [
+                  DropdownMenuItem(value: 0, child: Text('Off — Turbo Remote (0% OBS overhead)')),
+                  DropdownMenuItem(value: 2000, child: Text('0.5 FPS — Ultra Light')),
+                  DropdownMenuItem(value: 1000, child: Text('1 FPS — Recommended')),
+                  DropdownMenuItem(value: 500, child: Text('2 FPS — Fast Wi-Fi')),
+                  DropdownMenuItem(value: 250, child: Text('4 FPS — High Bandwidth')),
+                ],
+                onChanged: (v) async {
+                  if (v != null) {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setInt('d_obs_controller_preview_ms', v);
+                    setState(() => _previewIntervalMs = v);
+                    setS(() {});
+                    _startLoops();
+                  }
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: helperCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Optional PC Helper URL (for saving to PC disk)',
+                  hintText: 'http://192.168.1.50:8081',
+                ),
+              ),
+              const SizedBox(height: 10),
+              _ctrlBtn(
+                label: 'Save Settings',
+                activeColor: ObsColors.accent,
+                onTap: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  _helperUrl = helperCtrl.text.trim();
+                  await prefs.setString('d_obs_controller_helper_url', _helperUrl);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  _snack('Settings saved', success: true);
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );

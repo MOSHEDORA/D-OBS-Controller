@@ -7,8 +7,10 @@ A full-featured **native mobile app (Flutter — Android & iOS)** for controllin
 ## Why the Native Mobile App (`mobile/`)?
 
 Unlike a web app hosted on Vercel or Render, the **D-OBS Controller** native Flutter app runs directly on your phone:
-- **Direct OBS WebSocket v5 (`ws://<pc-ip>:4455`)** — zero HTTPS/mixed-content blocks, full SHA-256 auth.
-- **Native Wi-Fi LAN Auto-Detection** — scans your phone's real `/24` subnet on port `4455` and runs an OBS WebSocket v5 Hello handshake to display OBS version, latency, and lock status.
+- **Strict Wi-Fi LAN Only (Zero Internet, Zero Lag)** — on Android, binds the app process directly to `TRANSPORT_WIFI` (`ConnectivityManager.bindProcessToNetwork`) so even **offline Wi-Fi routers/hotspots with zero internet** carry OBS traffic at full speed (never cellular/4G/5G!). Disables WebSocket zlib deflate overhead, uses per-channel `ValueNotifier` + `RepaintBoundary` 60fps VU meters, throttles faders/T-BAR, pauses preview polling in the background, and includes a **Turbo Remote (Preview Off)** mode.
+- **Mobile Camera as OBS Camera Source** — native Android **Camera2 → MJPEG** HTTP streamer (`http://<phone-ip>:<port>/camera.mjpg`) with Front/Back switch, Torch, 360p/720p/1080p, 15/24/30 FPS, 0/90/180/270° rotation, live in-app preview, and one-tap **Add to OBS Scene** (low-latency Media Source or Browser Source) — zero internet, zero PC plugins!
+- **Direct OBS WebSocket v5 (`ws://<pc-ip>:4455`)** — zero HTTPS/mixed-content blocks, full SHA-256 auth, strict private LAN IP guard.
+- **Native Wi-Fi LAN Auto-Detection** — fast 64-way parallel scan of your phone's real Wi-Fi `/24` subnet on port `4455` + OBS WebSocket v5 Hello handshake.
 - **Built-in Embedded Phone HTTP Media Server (`dart:io HttpServer`)** — pick any photo, video, or audio file from your phone and stream it straight to stock OBS Studio over Wi-Fi with HTTP Range (`206 Partial Content`) seeking — **no companion software required on the PC**.
 - **Optional PC Helper Upload** — connect `obs-media-helper.py` or `server.js` if you want picked files saved permanently to your OBS PC's hard drive as native `image_source` / `ffmpeg_source` local files.
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'd-obs-controller-v1';
+const CACHE_NAME = 'd-obs-controller-v2';
 const APP_SHELL = [
   '/',
   '/index.html',

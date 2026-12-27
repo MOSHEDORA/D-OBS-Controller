@@ -163,6 +163,10 @@ class PhoneMediaServer {
       final total = await file.length();
       req.response.headers.set(HttpHeaders.contentTypeHeader, item.mimeType);
       req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      req.response.headers.set(
+        HttpHeaders.cacheControlHeader,
+        item.kind == 'image' ? 'public, max-age=3600' : 'no-cache',
+      );
 
       final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
       if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {

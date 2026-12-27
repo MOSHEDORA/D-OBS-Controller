@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import 'obs_models.dart';
+import 'wifi_network_service.dart';
 
 class ObsEvent {
   final String eventType;
@@ -67,11 +68,17 @@ class RealObsClient implements ObsClientBase {
     required String host,
     int port = 4455,
     String password = '',
-    Duration timeout = const Duration(seconds: 7),
+    bool wifiOnly = true,
+    Duration timeout = const Duration(seconds: 6),
   }) async {
     await disconnect();
-    final url = 'ws://$host:$port';
-    final ws = await WebSocket.connect(url).timeout(timeout);
+    if (wifiOnly && !WifiNetworkService.isPrivateLanHost(host)) {
+      throw Exception(
+        'Wi-Fi LAN Only mode blocked non-local host "$host". Use a local Wi-Fi IP like 192.168.x.x.',
+      );
+    }
+
+    final ws = await _connectLowLatency(host, port, timeout);
     _ws = ws;
 
     final completer = Completer<ObsServerInfo>();
@@ -216,6 +223,20 @@ class RealObsClient implements ObsClientBase {
         throw TimeoutException('Request timed out: $requestType');
       },
     );
+  }
+
+  Future<WebSocket> _connectLowLatency(
+    String host,
+    int port,
+    Duration timeout,
+  ) async {
+    // Disable per-message zlib deflate over fast local Wi-Fi for lowest latency & CPU usage.
+    final ws = await WebSocket.connect(
+      'ws://$host:$port',
+      compression: CompressionOptions.compressionOff,
+    ).timeout(timeout);
+    ws.pingInterval = const Duration(seconds: 15);
+    return ws;
   }
 
   @override

@@ -12,6 +12,14 @@ import 'obs_models.dart';
 class LanDiscoveryService {
   static const _savedKey = 'd_obs_controller_saved_servers_v1';
 
+  bool _isCellularInterface(String name) {
+    final lower = name.toLowerCase();
+    return lower.startsWith('rmnet') ||
+        lower.startsWith('pdp') ||
+        lower.startsWith('ccmni') ||
+        lower.startsWith('tun');
+  }
+
   Future<List<String>> detectLocalSubnets() async {
     final subnets = <String>{};
     try {
@@ -20,6 +28,7 @@ class LanDiscoveryService {
         includeLoopback: false,
       );
       for (final iface in ifaces) {
+        if (_isCellularInterface(iface.name)) continue;
         for (final addr in iface.addresses) {
           final ip = addr.address;
           final parts = ip.split('.');
@@ -42,6 +51,7 @@ class LanDiscoveryService {
         includeLoopback: false,
       );
       for (final iface in ifaces) {
+        if (_isCellularInterface(iface.name)) continue;
         for (final addr in iface.addresses) {
           if (addr.address.startsWith('192.168.') ||
               addr.address.startsWith('10.') ||
@@ -49,9 +59,6 @@ class LanDiscoveryService {
             return addr.address;
           }
         }
-      }
-      if (ifaces.isNotEmpty && ifaces.first.addresses.isNotEmpty) {
-        return ifaces.first.addresses.first.address;
       }
     } catch (_) {}
     return '127.0.0.1';
@@ -71,8 +78,10 @@ class LanDiscoveryService {
     final sw = Stopwatch()..start();
     WebSocket? ws;
     try {
-      ws = await WebSocket.connect('ws://$ip:$port')
-          .timeout(const Duration(milliseconds: 900));
+      ws = await WebSocket.connect(
+        'ws://$ip:$port',
+        compression: CompressionOptions.compressionOff,
+      ).timeout(const Duration(milliseconds: 700));
       final firstMsg = await ws.first.timeout(const Duration(milliseconds: 900));
       sw.stop();
       if (firstMsg is String) {
@@ -132,13 +141,13 @@ class LanDiscoveryService {
 
     final openHosts = <String>[];
     var done = 0;
-    const batchSize = 48;
+    const batchSize = 64;
 
     for (var i = 0; i < targets.length; i += batchSize) {
       final batch = targets.skip(i).take(batchSize).toList();
       final results = await Future.wait(
         batch.map((ip) async {
-          final ok = await _tcpOpen(ip, port, const Duration(milliseconds: 280));
+          final ok = await _tcpOpen(ip, port, const Duration(milliseconds: 180));
           return ok ? ip : null;
         }),
       );

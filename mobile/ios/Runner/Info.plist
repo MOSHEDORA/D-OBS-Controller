@@ -16,6 +16,8 @@
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pick images and videos to send directly to your OBS Studio scenes.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Stream your mobile camera over local Wi-Fi directly into OBS Studio as a camera source.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

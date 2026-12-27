@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class ObsServerInfo {
   final String host;
   final int port;
@@ -91,15 +93,17 @@ class ObsAudioInput {
   final String kind;
   double volumeDb;
   bool muted;
-  double meterPeak; // 0..1
+  final ValueNotifier<double> meterNotifier;
 
   ObsAudioInput({
     required this.name,
     required this.kind,
     required this.volumeDb,
     required this.muted,
-    this.meterPeak = 0,
-  });
+    double initialPeak = 0,
+  }) : meterNotifier = ValueNotifier<double>(initialPeak);
+
+  void dispose() => meterNotifier.dispose();
 }
 
 class ObsMediaInput {
