@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f2023" />
+  <meta name="description" content="Mobile-first OBS Studio remote controller PWA with LAN auto-detection, Studio Mode, audio mixer, and image/video uploading." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="D-OBS Controller" />
+  <title>D-OBS Controller — Mobile OBS Studio Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css?v=3" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top OBS-Style Application Bar -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <img src="/icons/icon-192.png" alt="D-OBS Controller" class="brand-logo" />
+        <div class="brand-meta">
+          <h1 class="brand-title">D-OBS Controller</h1>
+          <button type="button" id="serverBadgeBtn" class="server-badge" title="Switch or detect OBS server">
+            <span class="status-dot" id="connDot"></span>
+            <span id="connLabel" class="truncate">Demo Studio</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="quickMediaBtn" class="icon-btn" title="Add Image / Video" aria-label="Add image or video">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        </button>
+        <button type="button" id="studioModeTopBtn" class="top-chip" title="Toggle Studio Mode">
+          Studio
+        </button>
+        <button type="button" id="connectBtn" class="top-chip top-chip-primary" title="Auto-detect & Connect">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+          <span>Connect</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Broadcast Monitor Stage (Program or Dual Studio Mode) -->
+    <section class="monitor-stage" id="monitorStage" aria-label="OBS Preview and Program Monitors">
+      <div class="monitors-grid" id="monitorsGrid">
+        <!-- Preview Monitor (shown in Studio Mode) -->
+        <div class="monitor-frame monitor-preview" id="previewMonitor" hidden>
+          <div class="monitor-header">
+            <span class="tally-label tally-preview">PREVIEW</span>
+            <span class="monitor-scene-name" id="previewSceneLabel">—</span>
+          </div>
+          <div class="monitor-canvas-wrap" id="previewCanvasWrap">
+            <img id="previewImg" alt="OBS Preview Feed" class="monitor-img" />
+            <div class="monitor-placeholder" id="previewPlaceholder">Preview Off</div>
+          </div>
+        </div>
+
+        <!-- Program Monitor -->
+        <div class="monitor-frame monitor-program" id="programMonitor">
+          <div class="monitor-header">
+            <span class="tally-label tally-program" id="programTallyLabel">PROGRAM</span>
+            <span class="monitor-scene-name" id="programSceneLabel">—</span>
+            <div class="monitor-badges">
+              <span class="status-pill pill-live" id="pillLive" hidden>LIVE</span>
+              <span class="status-pill pill-rec" id="pillRec" hidden>REC</span>
+              <span class="status-pill pill-vcam" id="pillVcam" hidden>VCAM</span>
+              <button type="button" id="fullscreenPreviewBtn" class="mini-icon-btn" title="Fullscreen monitor" aria-label="Fullscreen monitor">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="monitor-canvas-wrap" id="programCanvasWrap">
+            <img id="programImg" alt="OBS Program Feed" class="monitor-img" />
+            <div class="monitor-placeholder" id="programPlaceholder">Connecting to monitor…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Studio Mode Transition Bar -->
+      <div class="studio-bar" id="studioBar" hidden>
+        <div class="studio-bar-buttons">
+          <button type="button" id="btnCut" class="obs-btn obs-btn-sm">Cut</button>
+          <button type="button" id="btnTransition" class="obs-btn obs-btn-accent obs-btn-sm">Transition</button>
+          <select id="quickTransitionSelect" class="obs-select obs-select-sm" aria-label="Transition type"></select>
+        </div>
+        <div class="tbar-wrap">
+          <span class="tbar-label">T-BAR</span>
+          <input type="range" id="tbarSlider" min="0" max="100" value="0" class="tbar-slider" aria-label="Manual transition T-bar" />
+        </div>
+      </div>
+
+      <!-- OBS Telemetry Status Strip -->
+      <div class="stats-strip" id="statsStrip">
+        <span class="stat-item"><strong id="statStreamTime">00:00:00</strong> LIVE</span>
+        <span class="stat-item"><strong id="statRecTime">00:00:00</strong> REC</span>
+        <span class="stat-item">CPU <strong id="statCpu">0.0%</strong></span>
+        <span class="stat-item">FPS <strong id="statFps">60.0</strong></span>
+        <span class="stat-item">Drop <strong id="statDrop">0</strong></span>
+        <span class="stat-item stat-hide-xs"><strong id="statKbps">0</strong> kb/s</span>
+      </div>
+    </section>
+
+    <!-- OBS Dock Workspace (Tab View on Mobile, Multi-Dock Grid on Tablet/Desktop) -->
+    <main class="docks-workspace" id="docksWorkspace">
+      <!-- DOCK: SCENES -->
+      <section class="dock active" data-dock="scenes" id="dockScenes" aria-label="Scenes Dock">
+        <div class="dock-header">
+          <span class="dock-title">Scenes</span>
+          <div class="dock-actions">
+            <button type="button" id="scenesViewToggle" class="dock-icon-btn" title="Toggle List / Grid">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+            </button>
+            <button type="button" id="addSceneBtn" class="dock-icon-btn" title="Add Scene">+</button>
+          </div>
+        </div>
+        <div class="dock-body" id="scenesList"></div>
+      </section>
+
+      <!-- DOCK: SOURCES -->
+      <section class="dock" data-dock="sources" id="dockSources" aria-label="Sources Dock">
+        <div class="dock-header">
+          <span class="dock-title">Sources <small id="sourcesSceneHint" class="dock-subtitle"></small></span>
+          <div class="dock-actions">
+            <button type="button" id="openMediaLibraryBtn" class="dock-text-btn" title="Open Media Library">Library</button>
+            <button type="button" id="addSourceBtn" class="dock-btn-add" title="Add Source, Image, or Video">+ Add</button>
+          </div>
+        </div>
+        <div class="dock-body">
+          <div class="quick-upload-strip">
+            <button type="button" id="stripUploadImageBtn" class="quick-media-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+              Add Image
+            </button>
+            <button type="button" id="stripUploadVideoBtn" class="quick-media-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+              Add Video
+            </button>
+            <button type="button" id="stripAddTextBtn" class="quick-media-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+              Add Text
+            </button>
+          </div>
+          <div id="sourcesList" class="sources-list"></div>
+        </div>
+      </section>
+
+      <!-- DOCK: AUDIO MIXER -->
+      <section class="dock" data-dock="mixer" id="dockMixer" aria-label="Audio Mixer Dock">
+        <div class="dock-header">
+          <span class="dock-title">Audio Mixer</span>
+          <div class="dock-actions">
+            <button type="button" id="muteAllBtn" class="dock-text-btn" title="Mute / Unmute All">Mute All</button>
+          </div>
+        </div>
+        <div class="dock-body" id="mixerList"></div>
+      </section>
+
+      <!-- DOCK: MEDIA CONTROLS -->
+      <section class="dock" data-dock="media" id="dockMedia" aria-label="Media Controls Dock">
+        <div class="dock-header">
+          <span class="dock-title">Media Controls</span>
+          <div class="dock-actions">
+            <button type="button" id="mediaUploadFromTabBtn" class="dock-btn-add">+ Upload</button>
+          </div>
+        </div>
+        <div class="dock-body">
+          <div id="mediaControlsList"></div>
+          <div class="dock-section-divider">
+            <span>Uploaded Media Library</span>
+            <button type="button" id="refreshMediaBtn" class="dock-text-btn">Refresh</button>
+          </div>
+          <div id="mediaLibraryGrid" class="media-grid"></div>
+        </div>
+      </section>
+
+      <!-- DOCK: CONTROLS (FULL REMOTE) -->
+      <section class="dock" data-dock="controls" id="dockControls" aria-label="Controls Dock">
+        <div class="dock-header">
+          <span class="dock-title">Controls</span>
+          <div class="dock-actions">
+            <button type="button" id="openSettingsBtn" class="dock-text-btn">Settings</button>
+          </div>
+        </div>
+        <div class="dock-body controls-body">
+          <!-- Primary OBS Broadcast Buttons -->
+          <div class="obs-controls-stack">
+            <button type="button" id="btnStream" class="obs-control-btn">
+              <span class="ctrl-indicator"></span>
+              <span class="ctrl-label">Start Streaming</span>
+            </button>
+
+            <div class="obs-control-row">
+              <button type="button" id="btnRecord" class="obs-control-btn">
+                <span class="ctrl-indicator"></span>
+                <span class="ctrl-label">Start Recording</span>
+              </button>
+              <button type="button" id="btnPauseRecord" class="obs-control-btn obs-control-sub" disabled title="Pause/Resume Recording">
+                Pause
+              </button>
+            </div>
+
+            <button type="button" id="btnVirtualCam" class="obs-control-btn">
+              <span class="ctrl-indicator"></span>
+              <span class="ctrl-label">Start Virtual Camera</span>
+            </button>
+
+            <div class="obs-control-row">
+              <button type="button" id="btnReplayBuffer" class="obs-control-btn">
+                <span class="ctrl-indicator"></span>
+                <span class="ctrl-label">Start Replay Buffer</span>
+              </button>
+              <button type="button" id="btnSaveReplay" class="obs-control-btn obs-control-sub" title="Save Replay Buffer">
+                Save
+              </button>
+            </div>
+
+            <button type="button" id="btnStudioMode" class="obs-control-btn">
+              Studio Mode
+            </button>
+          </div>
+
+          <!-- Scene Transitions -->
+          <div class="control-group">
+            <div class="control-group-title">Scene Transitions</div>
+            <div class="form-row">
+              <select id="transitionSelect" class="obs-select" aria-label="Current Transition"></select>
+              <div class="duration-input-wrap">
+                <input type="number" id="transitionDurationInput" class="obs-input" min="50" max="5000" step="50" value="300" aria-label="Transition duration ms" />
+                <span>ms</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Profile & Scene Collection -->
+          <div class="control-group">
+            <div class="control-group-title">Workspace</div>
+            <label class="field-label">
+              <span>Profile</span>
+              <select id="profileSelect" class="obs-select"></select>
+            </label>
+            <label class="field-label">
+              <span>Scene Collection</span>
+              <select id="collectionSelect" class="obs-select"></select>
+            </label>
+          </div>
+
+          <!-- Quick Hotkeys -->
+          <div class="control-group">
+            <div class="control-group-title">Quick Actions & Hotkeys</div>
+            <div id="hotkeysGrid" class="hotkeys-grid"></div>
+          </div>
+
+          <!-- Recording Utility Actions -->
+          <div class="control-group">
+            <div class="control-group-title">Monitor & Connection</div>
+            <div class="form-row">
+              <label class="field-label flex-1">
+                <span>Preview Rate</span>
+                <select id="previewRateSelect" class="obs-select">
+                  <option value="0">Off</option>
+                  <option value="2000">0.5 FPS</option>
+                  <option value="1000" selected>1 FPS</option>
+                  <option value="500">2 FPS</option>
+                  <option value="250">4 FPS</option>
+                </select>
+              </label>
+              <label class="field-label flex-1">
+                <span>Split Rec</span>
+                <button type="button" id="btnSplitRecord" class="obs-btn">Split File</button>
+              </label>
+            </div>
+            <button type="button" id="btnSwitchServer" class="obs-btn obs-btn-full" style="margin-top:8px;">
+              Auto-Detect / Switch OBS Server
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Mobile Dock Switcher Navigation -->
+    <nav class="bottom-nav" id="bottomNav" aria-label="Dock Navigation">
+      <button type="button" class="nav-tab active" data-target="scenes">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M8 4v16"/></svg>
+        <span>Scenes</span>
+      </button>
+      <button type="button" class="nav-tab" data-target="sources">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>Sources</span>
+      </button>
+      <button type="button" class="nav-tab" data-target="mixer">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span>Mixer</span>
+      </button>
+      <button type="button" class="nav-tab" data-target="media">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><polygon points="10 7.5 15 10 10 12.5 10 7.5"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>Media</span>
+      </button>
+      <button type="button" class="nav-tab" data-target="controls">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Controls</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Hidden File Inputs for Phone Image & Video Uploads -->
+  <input type="file" id="hiddenImageInput" accept="image/*" hidden />
+  <input type="file" id="hiddenVideoInput" accept="video/*" hidden />
+  <input type="file" id="hiddenAnyMediaInput" accept="image/*,video/*,audio/*" hidden />
+
+  <!-- Reusable Bottom Sheet / Modal Overlay -->
+  <div id="modalOverlay" class="modal-overlay" hidden>
+    <div id="modalSheet" class="modal-sheet" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2 id="modalTitle" class="modal-title">Modal</h2>
+        <button type="button" id="modalCloseBtn" class="icon-btn" aria-label="Close modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Monitor Overlay -->
+  <div id="fullscreenOverlay" class="fullscreen-overlay" hidden>
+    <div class="fullscreen-top">
+      <span id="fullscreenTitle">Program</span>
+      <button type="button" id="closeFullscreenBtn" class="obs-btn obs-btn-sm">Close</button>
+    </div>
+    <img id="fullscreenImg" alt="Fullscreen OBS Monitor" />
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Scripts -->
+  <script src="/js/obs-client.js?v=3"></script>
+  <script src="/js/demo-obs.js?v=3"></script>
+  <script src="/js/discovery.js?v=3"></script>
+  <script src="/js/media-manager.js?v=3"></script>
+  <script src="/js/app.js?v=3"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "d-obs-controller",
+  "version": "1.0.0",
+  "description": "Mobile-first OBS Studio Controller PWA with LAN auto-detection, full OBS WebSocket v5 remote control, and zero-dependency media upload companion server.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}
