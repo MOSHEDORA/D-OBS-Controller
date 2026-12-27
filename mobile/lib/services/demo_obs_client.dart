@@ -417,6 +417,13 @@ class DemoObsClient implements ObsClientBase {
         _eventCtrl.add(ObsEvent('CurrentProgramSceneChanged', {'sceneName': currentProgramScene}));
         _eventCtrl.add(ObsEvent('CurrentPreviewSceneChanged', {'sceneName': currentPreviewScene}));
         return {};
+      case 'SetTBarPosition':
+        final pos = (data['position'] as num?)?.toDouble() ?? 0.0;
+        final release = data['release'] == true;
+        if (pos >= 0.98 && release) {
+          return call('TriggerStudioModeTransition');
+        }
+        return {};
       case 'CreateScene':
         final name = data['sceneName']?.toString() ?? '';
         if (name.isNotEmpty && !scenes.contains(name)) {

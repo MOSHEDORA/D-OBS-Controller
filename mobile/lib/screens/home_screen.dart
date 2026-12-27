@@ -929,8 +929,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         children: [
           _smallObsBtn('Cut', () async {
             final prev = _currentTransition;
+            await _safeCall('SetTBarPosition', {'position': 0.0, 'release': true});
             await _safeCall('SetCurrentSceneTransition', {'transitionName': 'Cut'});
             await _safeCall('TriggerStudioModeTransition');
+            if (mounted) setState(() => _tbar = 0);
+            _refreshMonitors();
             if (prev != 'Cut') {
               Future.delayed(const Duration(milliseconds: 120), () {
                 _safeCall('SetCurrentSceneTransition', {'transitionName': prev});
@@ -940,11 +943,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(width: 6),
           _smallObsBtn(
             'Transition',
-            () => _safeCall('TriggerStudioModeTransition'),
+            () async {
+              await _safeCall('SetTBarPosition', {'position': 0.0, 'release': true});
+              await _safeCall('TriggerStudioModeTransition');
+              if (mounted) setState(() => _tbar = 0);
+              _refreshMonitors();
+            },
             accent: true,
           ),
           const SizedBox(width: 8),
-          const Text('T-BAR', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: ObsColors.textMuted)),
+          Text(
+            _tbar > 0.005 ? '${(_tbar * 100).round()}%' : 'T-BAR',
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'monospace',
+              color: _tbar > 0.005 ? ObsColors.demoBlue : ObsColors.textMuted,
+            ),
+          ),
           Expanded(
             child: SliderTheme(
               data: SliderTheme.of(context).copyWith(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7)),
@@ -959,11 +975,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   }
                 },
                 onChangeEnd: (v) async {
-                  await _safeCall('SetTBarPosition', {'position': v >= 0.85 ? 1.0 : 0.0, 'release': true});
-                  if (v >= 0.85 && _client?.isDemo == true) {
-                    await _safeCall('TriggerStudioModeTransition');
+                  if (v >= 0.98) {
+                    // Dragged full: complete transition from Preview -> Program and reset T-bar
+                    await _safeCall('SetTBarPosition', {'position': 1.0, 'release': true});
+                    if (mounted) setState(() => _tbar = 0);
+                    _refreshMonitors();
+                  } else if (v <= 0.02) {
+                    // Returned to start: release T-bar cleanly without transitioning
+                    await _safeCall('SetTBarPosition', {'position': 0.0, 'release': true});
+                    if (mounted) setState(() => _tbar = 0);
+                  } else {
+                    // Stay right where the user dragged it and keep OBS held at exact position
+                    await _safeCall('SetTBarPosition', {'position': v, 'release': false});
+                    if (mounted) setState(() => _tbar = v);
                   }
-                  if (mounted) setState(() => _tbar = 0);
                 },
               ),
             ),

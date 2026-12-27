@@ -1904,11 +1904,17 @@
   }
   $('studioModeTopBtn').addEventListener('click', toggleStudioMode);
   $('btnStudioMode').addEventListener('click', toggleStudioMode);
-  $('btnTransition').addEventListener('click', () => safeCall('TriggerStudioModeTransition'));
+  $('btnTransition').addEventListener('click', async () => {
+    await safeCall('SetTBarPosition', { position: 0, release: true });
+    await safeCall('TriggerStudioModeTransition');
+    $('tbarSlider').value = 0;
+  });
   $('btnCut').addEventListener('click', async () => {
     const prev = state.currentTransition;
+    await safeCall('SetTBarPosition', { position: 0, release: true });
     await safeCall('SetCurrentSceneTransition', { transitionName: 'Cut' });
     await safeCall('TriggerStudioModeTransition');
+    $('tbarSlider').value = 0;
     if (prev && prev !== 'Cut') {
       setTimeout(() => safeCall('SetCurrentSceneTransition', { transitionName: prev }), 150);
     }
@@ -1919,12 +1925,17 @@
   });
   $('tbarSlider').addEventListener('change', async (e) => {
     const v = Number(e.target.value);
-    if (v >= 90) {
+    if (v >= 98) {
       await safeCall('SetTBarPosition', { position: 1, release: true });
-    } else {
+      e.target.value = 0;
+      refreshMonitors();
+    } else if (v <= 2) {
       await safeCall('SetTBarPosition', { position: 0, release: true });
+      e.target.value = 0;
+    } else {
+      // Stay right where dragged and hold OBS T-bar at exact position
+      await safeCall('SetTBarPosition', { position: v / 100, release: false });
     }
-    e.target.value = 0;
   });
 
   $('transitionSelect').addEventListener('change', (e) => safeCall('SetCurrentSceneTransition', { transitionName: e.target.value }));

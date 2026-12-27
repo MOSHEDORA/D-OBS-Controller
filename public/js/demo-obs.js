@@ -664,7 +664,7 @@
         }
 
         case 'SetTBarPosition':
-          if (data.position >= 0.99 && data.release) {
+          if (data.position >= 0.98 && data.release) {
             return this.call('TriggerStudioModeTransition');
           }
           return {};
