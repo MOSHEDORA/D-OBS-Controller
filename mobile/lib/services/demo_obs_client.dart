@@ -363,10 +363,10 @@ class DemoObsClient implements ObsClientBase {
           'memoryUsage': 642.4,
           'availableDiskSpace': 184320.5,
           'activeFps': (videoSettings['fpsNumerator'] as num?)?.toDouble() ?? 60.0,
-          'averageFrameRenderTime': 3.2 + _rng.nextDouble() * 0.8,
-          'renderSkippedFrames': streaming ? 2 : 0,
+          'averageFrameRenderTime': 2.1 + _rng.nextDouble() * 0.4,
+          'renderSkippedFrames': 0,
           'renderTotalFrames': 28400,
-          'outputSkippedFrames': streaming ? 3 : 0,
+          'outputSkippedFrames': 0,
           'outputTotalFrames': streaming ? (streamDuration ~/ 16) : 0,
         };
       case 'GetVideoSettings':
@@ -742,9 +742,9 @@ class DemoObsClient implements ObsClientBase {
           'outputActive': streaming,
           'outputDuration': streamDuration,
           'outputBytes': streamBytes,
-          'outputSkippedFrames': streaming ? 3 : 0,
+          'outputSkippedFrames': 0,
           'outputTotalFrames': streaming ? (streamDuration ~/ 16) : 0,
-          'outputCongestion': streaming ? 0.04 : 0.0,
+          'outputCongestion': 0.0,
           'outputReconnecting': false,
         };
       case 'ToggleStream':

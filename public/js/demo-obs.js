@@ -619,9 +619,9 @@
             availableDiskSpace: 184320.5,
             activeFps: 59.94,
             averageFrameRenderTime: 3.4 + Math.random() * 0.8,
-            renderSkippedFrames: this.streaming ? 2 : 0,
+            renderSkippedFrames: 0,
             renderTotalFrames: 18400 + this._tick * 60,
-            outputSkippedFrames: this.streaming ? 4 : 0,
+            outputSkippedFrames: 0,
             outputTotalFrames: this.streaming ? Math.floor(this.streamDuration / 16.6) : 0,
           };
 
@@ -968,9 +968,9 @@
             outputActive: this.streaming,
             outputDuration: this.streamDuration,
             outputBytes: this.streamBytes,
-            outputSkippedFrames: this.streaming ? 4 : 0,
+            outputSkippedFrames: 0,
             outputTotalFrames: this.streaming ? Math.floor(this.streamDuration / 16.6) : 0,
-            outputCongestion: this.streaming ? 0.02 : 0,
+            outputCongestion: 0,
             outputReconnecting: false,
           };
 

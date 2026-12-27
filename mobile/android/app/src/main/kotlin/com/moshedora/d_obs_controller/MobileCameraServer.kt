@@ -2,9 +2,6 @@ package com.moshedora.d_obs_controller
 
 import android.content.Context
 import android.graphics.ImageFormat
-import android.graphics.Matrix
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.hardware.camera2.*
@@ -12,6 +9,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Range
 import android.util.Size
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -23,13 +21,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Zero-dependency native Android Camera2 -> MJPEG HTTP Server over local Wi-Fi.
- * Streams directly to OBS Studio (Media Source / Browser Source) with zero internet,
- * zero extra plugins, and ultra-low LAN latency.
+ * Zero-dependency, zero-stall native Android Camera2 -> MJPEG HTTP Server over local Wi-Fi.
+ *
+ * Performance architecture (eliminates frame drops & stutter):
+ *  - Reusable NV21, rotated NV21, and JPEG ByteArrayOutputStream buffers (near-zero GC churn)
+ *  - Direct NV21 rotation (no Bitmap decode/re-encode stall)
+ *  - ImageReader triple buffering (maxImages = 3) + locked AE target FPS range
+ *  - Non-blocking per-client sender threads: slow Wi-Fi clients NEVER stall Camera2 capture
+ *    and always receive the freshest complete frame with zero backlog
  */
 class MobileCameraServer(private val context: Context) {
     private val running = AtomicBoolean(false)
@@ -47,7 +51,12 @@ class MobileCameraServer(private val context: Context) {
     private val fpsCounter = AtomicInteger(0)
     @Volatile private var measuredFps = 0
     @Volatile private var lastFpsReset = System.currentTimeMillis()
-    @Volatile private var lastFrameEmit = 0L
+    @Volatile private var lastFrameEmitNs = 0L
+
+    // Reusable per-camera buffers (accessed only on cameraThread)
+    private var nv21Buf = ByteArray(0)
+    private var rotBuf = ByteArray(0)
+    private val jpegOut = ByteArrayOutputStream(96 * 1024)
 
     @Volatile var port: Int = 0
         private set
@@ -61,19 +70,25 @@ class MobileCameraServer(private val context: Context) {
         private set
     @Volatile var targetFps: Int = 24
         private set
-    @Volatile var jpegQuality: Int = 68
+    @Volatile var jpegQuality: Int = 65
         private set
     @Volatile var rotateDegrees: Int = 0
         private set
 
-    private data class ClientSession(val socket: Socket, val out: OutputStream)
+    private class ClientSession(
+        val socket: Socket,
+        val out: OutputStream,
+        val pendingFrame: AtomicReference<ByteArray?> = AtomicReference(null),
+        val active: AtomicBoolean = AtomicBoolean(true),
+        @Volatile var senderThread: Thread? = null,
+    )
 
     fun start(
         front: Boolean = false,
         width: Int = 1280,
         height: Int = 720,
         fps: Int = 24,
-        quality: Int = 68,
+        quality: Int = 65,
         rotation: Int = 0,
         onResult: (Boolean, String?) -> Unit
     ) {
@@ -170,6 +185,8 @@ class MobileCameraServer(private val context: Context) {
         cameraHandler = null
 
         for (c in clients) {
+            c.active.set(false)
+            LockSupport.unpark(c.senderThread)
             try { c.socket.close() } catch (_: Throwable) {}
         }
         clients.clear()
@@ -215,7 +232,11 @@ class MobileCameraServer(private val context: Context) {
         targetWidth = chosen.width
         targetHeight = chosen.height
 
-        val reader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 2)
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+        val chosenFpsRange = chooseBestFpsRange(fpsRanges, targetFps)
+
+        // Triple-buffered ImageReader keeps Camera2 smooth without dropping frames during encode
+        val reader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.YUV_420_888, 3)
         imageReader = reader
         reader.setOnImageAvailableListener({ r ->
             val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
@@ -248,6 +269,9 @@ class MobileCameraServer(private val context: Context) {
                                         addTarget(reader.surface)
                                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                                         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                        if (chosenFpsRange != null) {
+                                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFpsRange)
+                                        }
                                     }
                                     session.setRepeatingRequest(req.build(), null, handler)
                                     if (!reported) {
@@ -302,35 +326,78 @@ class MobileCameraServer(private val context: Context) {
         return sizes.minByOrNull { abs(it.width - wantW) + abs(it.height - wantH) } ?: Size(640, 480)
     }
 
+    private fun chooseBestFpsRange(ranges: Array<Range<Int>>, desired: Int): Range<Int>? {
+        if (ranges.isEmpty()) return null
+        // Prefer fixed FPS range matching desired, otherwise closest upper >= desired
+        val fixed = ranges.filter { it.lower == it.upper && it.upper >= desired }
+        if (fixed.isNotEmpty()) return fixed.minByOrNull { it.upper - desired }
+        val covering = ranges.filter { it.upper >= desired }
+        if (covering.isNotEmpty()) return covering.minByOrNull { (it.upper - desired) + (it.upper - it.lower) }
+        return ranges.maxByOrNull { it.upper }
+    }
+
     private fun processFrame(image: Image) {
-        val now = System.currentTimeMillis()
-        val minInterval = 1000L / targetFps.coerceAtLeast(5)
-        if (now - lastFrameEmit < minInterval) return
-        lastFrameEmit = now
+        val nowNs = System.nanoTime()
+        val minIntervalNs = 1_000_000_000L / targetFps.coerceAtLeast(5)
+        if (lastFrameEmitNs != 0L && nowNs - lastFrameEmitNs < minIntervalNs - 2_000_000L) {
+            return
+        }
+        lastFrameEmitNs = nowNs
 
-        val nv21 = yuv420ToNv21(image)
-        val baos = ByteArrayOutputStream(64 * 1024)
-        val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
-        yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), jpegQuality, baos)
-        var jpeg = baos.toByteArray()
+        val w = image.width
+        val h = image.height
+        val needBytes = w * h * 3 / 2
+        if (nv21Buf.size != needBytes) nv21Buf = ByteArray(needBytes)
 
-        val rot = rotateDegrees % 360
-        if (rot != 0) {
-            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-            if (bmp != null) {
-                val matrix = Matrix().apply { postRotate(rot.toFloat()) }
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, false)
-                val rOut = ByteArrayOutputStream(jpeg.size)
-                rotated.compress(Bitmap.CompressFormat.JPEG, jpegQuality, rOut)
-                jpeg = rOut.toByteArray()
-                rotated.recycle()
-                bmp.recycle()
+        yuv420ToNv21(image, nv21Buf)
+
+        val rot = ((rotateDegrees % 360) + 360) % 360
+        val encBytes: ByteArray
+        val encW: Int
+        val encH: Int
+        if (rot == 0) {
+            encBytes = nv21Buf
+            encW = w
+            encH = h
+        } else {
+            if (rotBuf.size != needBytes) rotBuf = ByteArray(needBytes)
+            when (rot) {
+                90 -> {
+                    rotateNv21_90(nv21Buf, rotBuf, w, h)
+                    encW = h; encH = w
+                }
+                180 -> {
+                    rotateNv21_180(nv21Buf, rotBuf, w, h)
+                    encW = w; encH = h
+                }
+                270 -> {
+                    rotateNv21_270(nv21Buf, rotBuf, w, h)
+                    encW = h; encH = w
+                }
+                else -> {
+                    encBytes = nv21Buf
+                    encW = w; encH = h
+                    jpegOut.reset()
+                    YuvImage(encBytes, ImageFormat.NV21, encW, encH, null)
+                        .compressToJpeg(Rect(0, 0, encW, encH), jpegQuality, jpegOut)
+                    publishFrame(jpegOut.toByteArray())
+                    return
+                }
             }
+            encBytes = rotBuf
         }
 
+        jpegOut.reset()
+        YuvImage(encBytes, ImageFormat.NV21, encW, encH, null)
+            .compressToJpeg(Rect(0, 0, encW, encH), jpegQuality, jpegOut)
+        publishFrame(jpegOut.toByteArray())
+    }
+
+    private fun publishFrame(jpeg: ByteArray) {
         latestFrame.set(jpeg)
         frameSeq.incrementAndGet()
 
+        val now = System.currentTimeMillis()
         val count = fpsCounter.incrementAndGet()
         if (now - lastFpsReset >= 1000L) {
             measuredFps = count
@@ -338,28 +405,17 @@ class MobileCameraServer(private val context: Context) {
             lastFpsReset = now
         }
 
-        if (clients.isNotEmpty()) {
-            val header = "--dobsframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n".toByteArray()
-            val tail = "\r\n".toByteArray()
-            for (c in clients) {
-                try {
-                    c.out.write(header)
-                    c.out.write(jpeg)
-                    c.out.write(tail)
-                    c.out.flush()
-                } catch (_: Throwable) {
-                    clients.remove(c)
-                    try { c.socket.close() } catch (_: Throwable) {}
-                }
-            }
+        // Non-blocking fanout: overwrite each client's latest slot & wake its sender thread
+        for (c in clients) {
+            c.pendingFrame.set(jpeg)
+            LockSupport.unpark(c.senderThread)
         }
     }
 
-    private fun yuv420ToNv21(image: Image): ByteArray {
+    private fun yuv420ToNv21(image: Image, out: ByteArray) {
         val width = image.width
         val height = image.height
         val ySize = width * height
-        val nv21 = ByteArray(ySize + ySize / 2)
 
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
@@ -372,13 +428,13 @@ class MobileCameraServer(private val context: Context) {
         var pos = 0
         if (yPixelStride == 1 && yRowStride == width) {
             yBuf.position(0)
-            yBuf.get(nv21, 0, ySize)
+            yBuf.get(out, 0, ySize)
             pos = ySize
         } else {
             for (row in 0 until height) {
                 val rowStart = row * yRowStride
                 for (col in 0 until width) {
-                    nv21[pos++] = yBuf.get(rowStart + col * yPixelStride)
+                    out[pos++] = yBuf.get(rowStart + col * yPixelStride)
                 }
             }
         }
@@ -392,13 +448,72 @@ class MobileCameraServer(private val context: Context) {
         val uPixStride = uPlane.pixelStride
         val vPixStride = vPlane.pixelStride
 
+        // Fast-path when V plane is already interleaved VU NV21 with stride == width
+        if (vPixStride == 2 && uPixStride == 2 && vRowStride == width && vBuf.remaining() >= ySize / 2 - 1) {
+            vBuf.position(0)
+            val copyLen = (ySize / 2).coerceAtMost(vBuf.remaining())
+            vBuf.get(out, ySize, copyLen)
+            return
+        }
+
         for (row in 0 until chromaH) {
+            val vRow = row * vRowStride
+            val uRow = row * uRowStride
             for (col in 0 until chromaW) {
-                nv21[pos++] = vBuf.get(row * vRowStride + col * vPixStride)
-                nv21[pos++] = uBuf.get(row * uRowStride + col * uPixStride)
+                out[pos++] = vBuf.get(vRow + col * vPixStride)
+                out[pos++] = uBuf.get(uRow + col * uPixStride)
             }
         }
-        return nv21
+    }
+
+    private fun rotateNv21_90(src: ByteArray, dst: ByteArray, w: Int, h: Int) {
+        var i = 0
+        for (x in 0 until w) {
+            for (y in h - 1 downTo 0) {
+                dst[i++] = src[y * w + x]
+            }
+        }
+        val ySize = w * h
+        for (x in 0 until w step 2) {
+            for (y in h / 2 - 1 downTo 0) {
+                val idx = ySize + y * w + x
+                dst[i++] = src[idx]
+                dst[i++] = src[idx + 1]
+            }
+        }
+    }
+
+    private fun rotateNv21_180(src: ByteArray, dst: ByteArray, w: Int, h: Int) {
+        val ySize = w * h
+        var j = 0
+        for (i in ySize - 1 downTo 0) {
+            dst[j++] = src[i]
+        }
+        var i = src.size - 2
+        while (i >= ySize) {
+            dst[j++] = src[i]
+            dst[j++] = src[i + 1]
+            i -= 2
+        }
+    }
+
+    private fun rotateNv21_270(src: ByteArray, dst: ByteArray, w: Int, h: Int) {
+        var i = 0
+        for (x in w - 1 downTo 0) {
+            for (y in 0 until h) {
+                dst[i++] = src[y * w + x]
+            }
+        }
+        val ySize = w * h
+        var x = w - 2
+        while (x >= 0) {
+            for (y in 0 until h / 2) {
+                val idx = ySize + y * w + x
+                dst[i++] = src[idx]
+                dst[i++] = src[idx + 1]
+            }
+            x -= 2
+        }
     }
 
     private fun acceptLoop(ss: ServerSocket) {
@@ -413,6 +528,7 @@ class MobileCameraServer(private val context: Context) {
     private fun handleClient(socket: Socket) {
         try {
             socket.tcpNoDelay = true
+            socket.sendBufferSize = 128 * 1024
             socket.soTimeout = 4000
             val input = socket.getInputStream().bufferedReader()
             val reqLine = input.readLine() ?: return
@@ -455,24 +571,33 @@ class MobileCameraServer(private val context: Context) {
                 out.flush()
                 socket.soTimeout = 0
                 val session = ClientSession(socket, out)
+                session.senderThread = Thread.currentThread()
+                session.pendingFrame.set(latestFrame.get())
                 clients.add(session)
-                // Send first frame immediately if ready
-                latestFrame.get()?.let { first ->
-                    try {
-                        val header = "--dobsframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${first.size}\r\n\r\n".toByteArray()
+
+                val tail = "\r\n".toByteArray()
+                try {
+                    while (running.get() && session.active.get()) {
+                        val frame = session.pendingFrame.getAndSet(null)
+                        if (frame == null) {
+                            LockSupport.parkNanos(50_000_000L)
+                            continue
+                        }
+                        val header = "--dobsframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.size}\r\n\r\n".toByteArray()
                         out.write(header)
-                        out.write(first)
-                        out.write("\r\n".toByteArray())
+                        out.write(frame)
+                        out.write(tail)
                         out.flush()
-                    } catch (_: Throwable) {
-                        clients.remove(session)
-                        socket.close()
                     }
+                } catch (_: Throwable) {
+                } finally {
+                    session.active.set(false)
+                    clients.remove(session)
+                    try { socket.close() } catch (_: Throwable) {}
                 }
                 return
             }
 
-            // Simple browser preview page
             val html = """
                 <!DOCTYPE html><html><body style="margin:0;background:#000;display:flex;align-items:center;justify-content:center;height:100vh;overflow:hidden">
                 <img src="/camera.mjpg" style="width:100%;height:100%;object-fit:contain"/>

@@ -1,19 +1,23 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/obs_theme.dart';
 
-/// Renders either real OBS JPEG screenshot bytes or crisp Demo Studio frames.
+/// Renders either real OBS screenshot bytes (via ValueListenable for zero full-screen
+/// rebuilds) or crisp Demo Studio frames.
 class ObsMonitorView extends StatelessWidget {
   final String tallyLabel;
   final Color tallyColor;
   final Color borderColor;
   final String sceneName;
   final Uint8List? screenshotBytes;
+  final ValueListenable<Uint8List?>? frameListenable;
   final bool isDemo;
   final bool isStreaming;
   final bool isRecording;
   final bool isVirtualCam;
+  final bool previewPaused;
+  final VoidCallback? onTogglePause;
   final VoidCallback? onFullscreen;
 
   const ObsMonitorView({
@@ -22,11 +26,14 @@ class ObsMonitorView extends StatelessWidget {
     required this.tallyColor,
     required this.borderColor,
     required this.sceneName,
-    required this.screenshotBytes,
+    this.screenshotBytes,
+    this.frameListenable,
     required this.isDemo,
     this.isStreaming = false,
     this.isRecording = false,
     this.isVirtualCam = false,
+    this.previewPaused = false,
+    this.onTogglePause,
     this.onFullscreen,
   });
 
@@ -195,11 +202,23 @@ class ObsMonitorView extends StatelessWidget {
                 if (isStreaming) _pill('LIVE', ObsColors.liveRed),
                 if (isRecording) _pill('REC', ObsColors.recRed),
                 if (isVirtualCam) _pill('VCAM', ObsColors.accent),
+                if (onTogglePause != null && !isDemo)
+                  GestureDetector(
+                    onTap: onTogglePause,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: Icon(
+                        previewPaused ? Icons.play_arrow : Icons.pause,
+                        size: 14,
+                        color: previewPaused ? ObsColors.warnAmber : ObsColors.textSecondary,
+                      ),
+                    ),
+                  ),
                 if (onFullscreen != null)
                   GestureDetector(
                     onTap: onFullscreen,
                     child: const Padding(
-                      padding: EdgeInsets.only(left: 4),
+                      padding: EdgeInsets.only(left: 5),
                       child: Icon(Icons.open_in_full, size: 13, color: ObsColors.textSecondary),
                     ),
                   ),
@@ -214,24 +233,35 @@ class ObsMonitorView extends StatelessWidget {
               aspectRatio: 16 / 9,
               child: Container(
                 color: ObsColors.bgCanvas,
-                child: screenshotBytes != null
-                    ? Image.memory(
-                        screenshotBytes!,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: true,
+                child: frameListenable != null && !isDemo
+                    ? ValueListenableBuilder<Uint8List?>(
+                        valueListenable: frameListenable!,
+                        builder: (_, bytes, _) => _renderFrame(bytes),
                       )
-                    : isDemo
-                        ? _demoFrame(sceneName)
-                        : const Center(
-                            child: Text(
-                              'Waiting for video feed…',
-                              style: TextStyle(fontSize: 11, color: ObsColors.textMuted),
-                            ),
-                          ),
+                    : _renderFrame(screenshotBytes),
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _renderFrame(Uint8List? bytes) {
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        isAntiAlias: false,
+        filterQuality: FilterQuality.low,
+      );
+    }
+    if (isDemo) return _demoFrame(sceneName);
+    return Center(
+      child: Text(
+        previewPaused ? 'Preview paused (0% OBS overhead)' : 'Waiting for video feed…',
+        style: const TextStyle(fontSize: 11, color: ObsColors.textMuted),
       ),
     );
   }

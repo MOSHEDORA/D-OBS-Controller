@@ -73,17 +73,25 @@ class _MobileCameraSheetState extends State<MobileCameraSheet> {
     if (st.running) _startPreviewPoll();
   }
 
+  bool _pollingSnapshot = false;
+
   void _startPreviewPoll() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 300), (_) async {
-      if (!mounted) return;
-      final st = await widget.cameraService.getStatus();
-      final bytes = st.running ? await widget.cameraService.getSnapshot() : null;
-      if (!mounted) return;
-      setState(() {
-        _status = st;
-        if (bytes != null) _previewBytes = bytes;
-      });
+    _pollTimer = Timer(const Duration(milliseconds: 220), () async {
+      if (!mounted || _pollingSnapshot) return;
+      _pollingSnapshot = true;
+      try {
+        final st = await widget.cameraService.getStatus();
+        final bytes = st.running ? await widget.cameraService.getSnapshot() : null;
+        if (!mounted) return;
+        setState(() {
+          _status = st;
+          if (bytes != null) _previewBytes = bytes;
+        });
+        if (st.running) _startPreviewPoll();
+      } finally {
+        _pollingSnapshot = false;
+      }
     });
   }
 

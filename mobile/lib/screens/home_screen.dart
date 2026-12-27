@@ -87,8 +87,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _droppedFrames = 0;
   double _tbar = 0;
 
-  Uint8List? _programBytes;
-  Uint8List? _previewBytes;
+  final ValueNotifier<Uint8List?> _programFrame = ValueNotifier<Uint8List?>(null);
+  final ValueNotifier<Uint8List?> _previewFrame = ValueNotifier<Uint8List?>(null);
+  bool _previewPaused = false;
+  bool _previewToggleTurn = false;
+  String _previewFormat = 'webp'; // falls back automatically to 'jpg' if unsupported
+  int _previewWidth = 420;
+  int _statsPollCounter = 0;
 
   @override
   void initState() {
@@ -122,6 +127,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     for (final a in _audioInputs) {
       a.dispose();
     }
+    _programFrame.dispose();
+    _previewFrame.dispose();
     _client?.disconnect();
     _mobileCam.stop();
     _mediaServer.stop();
@@ -138,6 +145,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _helperUrl = prefs.getString('d_obs_controller_helper_url') ?? '';
     _wifiOnly = prefs.getBool('d_obs_controller_wifi_only') ?? true;
     _previewIntervalMs = prefs.getInt('d_obs_controller_preview_ms') ?? 1000;
+    _previewWidth = prefs.getInt('d_obs_controller_preview_w') ?? 420;
     await _wifi.bindToWifiOnly();
     await _refreshWifiStatus();
     await _mediaServer.ensureStarted();
@@ -194,8 +202,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _client = client;
     _serverLabel = label;
-    _programBytes = null;
-    _previewBytes = null;
+    _programFrame.value = null;
+    _previewFrame.value = null;
+    _previewFormat = 'webp';
 
     _eventSub = client.events.listen(_handleEvent);
     await _hydrateAll();
@@ -546,59 +555,101 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _hotkeys = (preferred.isNotEmpty ? preferred : raw).take(8).toList();
   }
 
+  void _scheduleNextPreview() {
+    _previewTimer?.cancel();
+    if (!_appForeground || _previewPaused || _previewIntervalMs == 0 || _client == null || _client!.isDemo) {
+      return;
+    }
+    _previewTimer = Timer(Duration(milliseconds: _previewIntervalMs), _refreshMonitors);
+  }
+
+  Future<Uint8List?> _fetchSceneFrame(String sceneName, int width, int quality) async {
+    try {
+      final res = await _client?.call('GetSourceScreenshot', {
+        'sourceName': sceneName,
+        'imageFormat': _previewFormat,
+        'imageWidth': width,
+        'imageCompressionQuality': quality,
+      });
+      final data = res?['imageData']?.toString();
+      if (data != null && data.contains(',')) {
+        return base64Decode(data.split(',').last);
+      }
+      return null;
+    } catch (_) {
+      // Automatically fall back from webp to jpg if this OBS build doesn't encode webp
+      if (_previewFormat == 'webp') {
+        _previewFormat = 'jpg';
+        return _fetchSceneFrame(sceneName, width, quality);
+      }
+      return null;
+    }
+  }
+
   Future<void> _refreshMonitors() async {
-    if (!_appForeground || _fetchingPreview || _client == null || _client!.isDemo || _previewIntervalMs == 0) return;
+    if (!_appForeground || _previewPaused || _fetchingPreview || _client == null || _client!.isDemo || _previewIntervalMs == 0) {
+      return;
+    }
     _fetchingPreview = true;
     try {
-      if (_programScene.isNotEmpty) {
-        final pgm = await _safeCall('GetSourceScreenshot', {
-          'sourceName': _programScene,
-          'imageFormat': 'jpg',
-          'imageWidth': 480,
-          'imageCompressionQuality': 52,
-        });
-        final data = pgm?['imageData']?.toString();
-        if (data != null && data.contains(',')) {
-          _programBytes = base64Decode(data.split(',').last);
-        }
-      }
+      // Fetch strictly ONE frame per tick so OBS render thread never spikes or drops frames.
       if (_studioMode && _previewScene.isNotEmpty) {
-        final pvw = await _safeCall('GetSourceScreenshot', {
-          'sourceName': _previewScene,
-          'imageFormat': 'jpg',
-          'imageWidth': 320,
-          'imageCompressionQuality': 48,
-        });
-        final data = pvw?['imageData']?.toString();
-        if (data != null && data.contains(',')) {
-          _previewBytes = base64Decode(data.split(',').last);
+        _previewToggleTurn = !_previewToggleTurn;
+        if (_previewToggleTurn && _programScene.isNotEmpty) {
+          final bytes = await _fetchSceneFrame(_programScene, _previewWidth, 50);
+          if (bytes != null && mounted) _programFrame.value = bytes;
+        } else {
+          final bytes = await _fetchSceneFrame(_previewScene, (_previewWidth * 0.8).round(), 46);
+          if (bytes != null && mounted) _previewFrame.value = bytes;
         }
+      } else if (_programScene.isNotEmpty) {
+        final bytes = await _fetchSceneFrame(_programScene, _previewWidth, 50);
+        if (bytes != null && mounted) _programFrame.value = bytes;
       }
-      if (mounted) setState(() {});
     } finally {
       _fetchingPreview = false;
+      _scheduleNextPreview();
     }
   }
 
   void _startLoops() {
     _stopLoops();
-    if (_previewIntervalMs > 0) {
-      _previewTimer = Timer.periodic(
-        Duration(milliseconds: _previewIntervalMs),
-        (_) => _refreshMonitors(),
-      );
-    }
+    _scheduleNextPreview();
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      final st = await _safeCall('GetStats');
-      if (st != null) {
-        _cpuUsage = (st['cpuUsage'] as num?)?.toDouble() ?? _cpuUsage;
-        _activeFps = (st['activeFps'] as num?)?.toDouble() ?? _activeFps;
+      if (!_appForeground) return;
+      _statsPollCounter++;
+      // Tick clocks locally every 1s for smooth display without extra Wi-Fi traffic
+      if (_streaming) _streamDuration += 1000;
+      if (_recording && !_recordPaused) _recordDuration += 1000;
+
+      // Poll OBS stats & stream health every 2s so preview & control messages stay priority
+      if (_statsPollCounter % 2 == 0) {
+        final st = await _safeCall('GetStats');
+        if (st != null) {
+          _cpuUsage = (st['cpuUsage'] as num?)?.toDouble() ?? _cpuUsage;
+          _activeFps = (st['activeFps'] as num?)?.toDouble() ?? _activeFps;
+        }
+        final ss = await _safeCall('GetStreamStatus');
+        if (ss != null) {
+          _streaming = ss['outputActive'] == true;
+          _streamDuration = (ss['outputDuration'] as num?)?.toInt() ?? _streamDuration;
+          final bytes = (ss['outputBytes'] as num?)?.toInt() ?? 0;
+          final now = DateTime.now();
+          final dt = now.difference(_lastBytesTs).inMilliseconds / 1000.0;
+          if (_streaming && dt >= 0.5 && _lastBytes > 0 && bytes >= _lastBytes) {
+            _kbps = (((bytes - _lastBytes) * 8) / 1000 / dt).round();
+          } else if (!_streaming) {
+            _kbps = 0;
+          }
+          _lastBytes = bytes;
+          _lastBytesTs = now;
+          _droppedFrames = (ss['outputSkippedFrames'] as num?)?.toInt() ?? _droppedFrames;
+        }
       }
-      await _refreshOutputs();
       if (mounted) setState(() {});
     });
-    _mediaTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_mediaInputs.isNotEmpty && _tabIndex == 3) _refreshMediaControls();
+    _mediaTimer = Timer.periodic(const Duration(milliseconds: 2000), (_) {
+      if (_appForeground && _mediaInputs.isNotEmpty && _tabIndex == 3) _refreshMediaControls();
     });
   }
 
@@ -793,59 +844,74 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _togglePreviewPause() {
+    setState(() => _previewPaused = !_previewPaused);
+    if (_previewPaused) {
+      _previewTimer?.cancel();
+      _snack('Preview paused (0% OBS overhead)');
+    } else {
+      _refreshMonitors();
+    }
+  }
+
   Widget _buildMonitorStage(bool isDemo) {
     return RepaintBoundary(
       child: Container(
         color: ObsColors.bgApp,
         padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: Column(
-        children: [
-          if (_studioMode)
-            Row(
-              children: [
-                Expanded(
-                  child: ObsMonitorView(
-                    tallyLabel: 'PREVIEW',
-                    tallyColor: ObsColors.previewGreen,
-                    borderColor: ObsColors.previewGreen.withValues(alpha: 0.7),
-                    sceneName: _previewScene,
-                    screenshotBytes: _previewBytes,
-                    isDemo: isDemo,
+        child: Column(
+          children: [
+            if (_studioMode)
+              Row(
+                children: [
+                  Expanded(
+                    child: ObsMonitorView(
+                      tallyLabel: 'PREVIEW',
+                      tallyColor: ObsColors.previewGreen,
+                      borderColor: ObsColors.previewGreen.withValues(alpha: 0.7),
+                      sceneName: _previewScene,
+                      frameListenable: _previewFrame,
+                      isDemo: isDemo,
+                      previewPaused: _previewPaused,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: ObsMonitorView(
-                    tallyLabel: 'PROGRAM',
-                    tallyColor: _streaming ? ObsColors.liveRed : const Color(0xFF5A6170),
-                    borderColor: _streaming ? ObsColors.liveRed : ObsColors.border,
-                    sceneName: _programScene,
-                    screenshotBytes: _programBytes,
-                    isDemo: isDemo,
-                    isStreaming: _streaming,
-                    isRecording: _recording,
-                    isVirtualCam: _virtualCam,
-                    onFullscreen: _openFullscreenMonitor,
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: ObsMonitorView(
+                      tallyLabel: 'PROGRAM',
+                      tallyColor: _streaming ? ObsColors.liveRed : const Color(0xFF5A6170),
+                      borderColor: _streaming ? ObsColors.liveRed : ObsColors.border,
+                      sceneName: _programScene,
+                      frameListenable: _programFrame,
+                      isDemo: isDemo,
+                      isStreaming: _streaming,
+                      isRecording: _recording,
+                      isVirtualCam: _virtualCam,
+                      previewPaused: _previewPaused,
+                      onTogglePause: _togglePreviewPause,
+                      onFullscreen: _openFullscreenMonitor,
+                    ),
                   ),
-                ),
-              ],
-            )
-          else
-            ObsMonitorView(
-              tallyLabel: 'PROGRAM',
-              tallyColor: _streaming ? ObsColors.liveRed : const Color(0xFF5A6170),
-              borderColor: _streaming ? ObsColors.liveRed : ObsColors.border,
-              sceneName: _programScene,
-              screenshotBytes: _programBytes,
-              isDemo: isDemo,
-              isStreaming: _streaming,
-              isRecording: _recording,
-              isVirtualCam: _virtualCam,
-              onFullscreen: _openFullscreenMonitor,
-            ),
-          if (_studioMode) _buildStudioBar(),
-        ],
-      ),
+                ],
+              )
+            else
+              ObsMonitorView(
+                tallyLabel: 'PROGRAM',
+                tallyColor: _streaming ? ObsColors.liveRed : const Color(0xFF5A6170),
+                borderColor: _streaming ? ObsColors.liveRed : ObsColors.border,
+                sceneName: _programScene,
+                frameListenable: _programFrame,
+                isDemo: isDemo,
+                isStreaming: _streaming,
+                isRecording: _recording,
+                isVirtualCam: _virtualCam,
+                previewPaused: _previewPaused,
+                onTogglePause: _togglePreviewPause,
+                onFullscreen: _openFullscreenMonitor,
+              ),
+            if (_studioMode) _buildStudioBar(),
+          ],
+        ),
       ),
     );
   }
@@ -1906,7 +1972,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     tallyColor: _streaming ? ObsColors.liveRed : const Color(0xFF5A6170),
                     borderColor: Colors.transparent,
                     sceneName: _programScene,
-                    screenshotBytes: _programBytes,
+                    frameListenable: _programFrame,
                     isDemo: _client?.isDemo ?? true,
                     isStreaming: _streaming,
                     isRecording: _recording,
@@ -2698,6 +2764,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     setState(() => _previewIntervalMs = v);
                     setS(() {});
                     _startLoops();
+                  }
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                initialValue: [320, 420, 560].contains(_previewWidth) ? _previewWidth : 420,
+                decoration: const InputDecoration(labelText: 'Preview Resolution (WebP / auto-JPG fallback)'),
+                dropdownColor: ObsColors.bgDockHeader,
+                items: const [
+                  DropdownMenuItem(value: 320, child: Text('320px — Ultra Light (Zero Drop)')),
+                  DropdownMenuItem(value: 420, child: Text('420px — Balanced (Recommended)')),
+                  DropdownMenuItem(value: 560, child: Text('560px — Sharp (Strong Wi-Fi)')),
+                ],
+                onChanged: (v) async {
+                  if (v != null) {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setInt('d_obs_controller_preview_w', v);
+                    setState(() => _previewWidth = v);
+                    setS(() {});
                   }
                 },
               ),
