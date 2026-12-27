@@ -1,56 +1,59 @@
-# D-OBS Controller — Mobile-First OBS Studio PWA
+# D-OBS Controller
 
-A full-featured mobile controller for **OBS Studio 28+** built with an authentic OBS **Yami dark theme**, LAN auto-detection, Studio Mode, audio mixer with live VU meters, and seamless image/video uploading from your phone.
+A full-featured **native mobile app (Flutter — Android & iOS)** for controlling **OBS Studio 28+** directly over your Wi-Fi network — with **zero browser mixed-content restrictions**, **zero cloud servers**, and an authentic OBS **Yami dark theme**.
+
+> Also includes the original browser-based PWA (`public/`), zero-dependency Node.js companion server (`server.js`), and standalone Python 3 PC helper (`obs-media-helper.py`).
+
+## Why the Native Mobile App (`mobile/`)?
+
+Unlike a web app hosted on Vercel or Render, the **D-OBS Controller** native Flutter app runs directly on your phone:
+- **Direct OBS WebSocket v5 (`ws://<pc-ip>:4455`)** — zero HTTPS/mixed-content blocks, full SHA-256 auth.
+- **Native Wi-Fi LAN Auto-Detection** — scans your phone's real `/24` subnet on port `4455` and runs an OBS WebSocket v5 Hello handshake to display OBS version, latency, and lock status.
+- **Built-in Embedded Phone HTTP Media Server (`dart:io HttpServer`)** — pick any photo, video, or audio file from your phone and stream it straight to stock OBS Studio over Wi-Fi with HTTP Range (`206 Partial Content`) seeking — **no companion software required on the PC**.
+- **Optional PC Helper Upload** — connect `obs-media-helper.py` or `server.js` if you want picked files saved permanently to your OBS PC's hard drive as native `image_source` / `ffmpeg_source` local files.
 
 ## Features
 
-- **Authentic OBS-Style Mobile UI (PWA)**: Installable on Android & iOS via *Add to Home Screen*. Responsive multi-dock layout on tablets & desktops mirrors OBS Studio.
-- **Auto-Detect OBS Servers on Your Network**: The zero-dependency companion server runs parallel **mDNS (`_obs_websocket._tcp.local.`)** discovery, `/24` LAN TCP port `4455` scanning, and real **OBS WebSocket v5 Hello** handshakes (reports OBS version, latency, and password lock status).
-- **Direct Phone Image & Video Uploads**:
-  - **Native PC Local File**: Saves uploaded images/videos to `./media/` and adds them to OBS as native `image_source` / `ffmpeg_source` (`is_local_file: true`).
-  - **Zero-Setup HTTP Streaming**: Serves every uploaded file with `Accept-Ranges: bytes` (206 Partial Content) so OBS can stream videos/images over HTTP with smooth seeking.
-  - **Media Library**: Preview, reuse, or delete uploaded assets anytime.
-- **Full Remote Control (OBS WebSocket v5)**:
-  - **Scenes**: List & Stream-Deck-style grid view, create, rename, delete, send to Preview/Program.
-  - **Sources**: Layer reordering, visibility/lock toggles, duplicate/remove, Transform editor (position, scale, rotation, crop), Filters manager (Color Correction, Chroma Key, Sharpen, Noise Suppression, Compressor, Limiter, Gain), plus add Text, Browser, Color, Image, and Media sources.
-  - **Studio Mode**: Dual Preview & Program monitors, Cut/Transition buttons, transition picker, duration control, and manual **T-Bar fader**.
-  - **Audio Mixer**: Live dB VU meters, tactile volume faders, mute/unmute all, and advanced Audio Properties (Sync Offset, L/R Balance, Monitoring Mode, Tracks 1–6).
-  - **Media Controls**: Play/Pause, Restart, Stop, and scrub seek bar for all `ffmpeg_source` / `vlc_source` items.
-  - **Broadcast Controls**: Streaming, Recording (+ Pause/Resume & Split File), Virtual Camera, Replay Buffer (+ Save Replay), Profiles, Scene Collections, Quick Hotkeys, and live CPU/FPS/Dropped Frames/Bitrate telemetry.
-- **Pure-JS SHA-256 Auth Fallback**: OBS WebSocket v5 password authentication works cleanly on mobile browsers over plain LAN HTTP (`http://192.168.x.x:8080`) where `crypto.subtle` is disabled.
-- **Built-in Demo Studio Mode**: Explore and test every control immediately before connecting to a real OBS server.
+- **Authentic OBS-Style Yami Dark Theme** with Program monitor and dual **Studio Mode** (Preview green + Program red + Cut / Transition / T-Bar slider).
+- **Scenes**: List & grid view, create, rename, delete, send to Preview/Program.
+- **Sources**: Add Images/Videos from phone, Text, Browser, Color, or PC Path/URL; visibility, lock, layer reorder, duplicate/remove, Transform editor (position/scale/rotation), and Filters manager.
+- **Audio Mixer**: Live animated dB VU meters, volume faders, mute/unmute all, and advanced Audio Properties (Monitoring Mode, Sync Offset ms, L/R Balance, Tracks 1–6).
+- **Media Controls**: Play/Pause, Restart, Stop, and scrub seek bar for all `ffmpeg_source` / `vlc_source` items + live Phone Media Library.
+- **Full Broadcast Controls**: Stream, Record (+ Pause/Resume), Virtual Camera, Replay Buffer (+ Save), Studio Mode, Scene Transitions & duration, Profiles, Scene Collections, Quick Hotkeys, and live CPU/FPS/Dropped Frames/Bitrate telemetry.
+- **Built-in Demo Studio Mode**: Try every control immediately before connecting to a real OBS PC.
 
-## Quick Start (Zero Dependencies)
+## Build & Run the Mobile App (`mobile/`)
 
-1. **Enable WebSocket in OBS Studio**
-   Open OBS Studio → **Tools** → **WebSocket Server Settings** → check **Enable WebSocket server** (default port `4455`). Note your password if authentication is enabled.
+```bash
+cd D-OBS-Controller/mobile
+flutter pub get
+flutter build apk --release
+```
 
-2. **Start the Companion Server (Node.js 18+)**
-   ```bash
-   cd D-OBS-Controller
-   node server.js
-   ```
-   The terminal will display your **Phone URL** (e.g. `http://192.168.1.50:8080`).
+Install the generated APK on your Android device:
+```
+mobile/build/app/outputs/flutter-apk/app-release.apk
+```
 
-3. **Open on Your Mobile Phone**
-   Connect your phone to the same Wi-Fi network, open the printed Phone URL in Chrome or Safari, and tap **Add to Home Screen** to install it like a native app.
+For iOS, open `mobile/ios/Runner.xcworkspace` in Xcode on macOS, select your signing team, and run.
 
-4. **Auto-Detect & Connect**
-   Tap **Connect** in the top bar → **Scan LAN** → pick your OBS PC → enter the WebSocket password if locked → enjoy full control!
+### Enabling OBS WebSocket v5
+In OBS Studio → **Tools** → **WebSocket Server Settings** → check **Enable WebSocket server** (default port `4455`). Note your password if authentication is enabled.
 
-### Optional: Standalone Python 3 Media Helper
-
-If you host the `public/` folder elsewhere or prefer Python 3 on your OBS PC:
+### Optional PC Media Helper (for saving files permanently to PC disk)
 ```bash
 python3 obs-media-helper.py --port 8081 --media-dir ./obs_media
 ```
-Then enter `http://<pc-ip>:8081` under **Controls → Settings → Custom Media Helper URL**.
+Then enter `http://<pc-ip>:8081` under **Controls → Settings → Optional PC Helper URL**.
 
-## Environment Variables (`server.js`)
+## Repository Layout
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `8080` | HTTP server port |
-| `HOST` | `0.0.0.0` | Bind interface |
-| `OBS_PORT` | `4455` | Default OBS WebSocket port |
-| `MEDIA_DIR` | `./media` | Folder where phone uploads are stored |
+| Path | Description |
+| --- | --- |
+| `mobile/` | Native Flutter mobile app (Android & iOS) — **recommended** |
+| `mobile/lib/services/obs_client.dart` | Native OBS WebSocket v5.x client + SHA-256 auth |
+| `mobile/lib/services/lan_discovery.dart` | Native Wi-Fi `/24` LAN scanner + WS Hello probe |
+| `mobile/lib/services/phone_media_server.dart` | Embedded phone HTTP media server with Range `206` support |
+| `public/` | Original mobile-first web PWA |
+| `server.js` | Zero-dependency Node.js LAN server for the web PWA |
+| `obs-media-helper.py` | Optional standalone Python 3 media upload helper |
